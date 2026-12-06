@@ -1,0 +1,22 @@
+{
+  "fecha": "2026-12-05",
+  "root_id": "FIDEI_404",
+  "stance": "conservadora",
+  "nodes": [
+    {"id": "FIDEI_404", "nombre": "Fideicomiso Estrella Polar 404", "tipo": "fideicomiso", "jurisdiccion": "MX-QR"},
+    {"id": "BVI_1", "nombre": "Aurelia Maritime Holdings Ltd.", "tipo": "persona_moral", "jurisdiccion": "VG", "rol": "fideicomisario"},
+    {"id": "DE_1", "nombre": "Pegasus Coast Ventures LLC", "tipo": "persona_moral", "jurisdiccion": "US-DE"},
+    {"id": "PF_1", "nombre": "Anastacia von Eschenbach-Mendoza", "tipo": "persona_fisica", "jurisdiccion": "MX", "grupo_familiar": "fam_eschenbach"},
+    {"id": "PF_2", "nombre": "Leopoldo von Eschenbach-Mendoza", "tipo": "persona_fisica", "jurisdiccion": "AT", "grupo_familiar": "fam_eschenbach"},
+    {"id": "PF_3", "nombre": "Archibaldo Mendoza-Keller", "tipo": "persona_fisica", "jurisdiccion": "MX", "grupo_familiar": "fam_eschenbach"},
+    {"id": "PF_4", "nombre": "Ottilia Keller de Eschenbach", "tipo": "persona_fisica", "jurisdiccion": "AT", "grupo_familiar": "fam_eschenbach"}
+  ],
+  "edges": [
+    {"parent_id": "BVI_1", "child_id": "FIDEI_404", "pct": 100},
+    {"parent_id": "DE_1", "child_id": "BVI_1", "pct": 100},
+    {"parent_id": "PF_1", "child_id": "DE_1", "pct": 25},
+    {"parent_id": "PF_2", "child_id": "DE_1", "pct": 25},
+    {"parent_id": "PF_3", "child_id": "DE_1", "pct": 25},
+    {"parent_id": "PF_4", "child_id": "DE_1", "pct": 25}
+  ]
+}

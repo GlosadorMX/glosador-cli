@@ -1,4 +1,4 @@
-# `glosador-cli` (`glosador`)
+# `glosador-cli` (`glosador` `v0.2.0`)
 
 CLI compacto para agentes de IA y auditores, construido sobre un **motor determinista local** (`lex_core`) de cumplimiento inmobiliario mexicano (**0 llamadas de red y 0 PII hacia la nube** en todo el vertical `compliance`) más consulta abierta opcional al corpus vivo de Glosador (`ley` y `dof`).
 
@@ -29,8 +29,11 @@ pip install -e ".[dev]"
 Verifica la instalación ejecutando:
 
 ```bash
+glosador --version
 glosador schema
 ```
+
+`glosador --version` (o `-V`) imprime JSON compacto con `"version": "0.2.0"` y el `rulepack` activo.
 
 ---
 
@@ -46,9 +49,10 @@ glosador schema
 
 ## 3. Comandos disponibles
 
-### Descubrimiento progresivo
+### Descubrimiento progresivo y versión
 
 ```bash
+glosador --version
 glosador schema
 glosador schema compliance check-tx
 ```
@@ -58,19 +62,22 @@ glosador schema compliance check-tx
 | Comando | Qué evalúa | Ejemplo |
 | :--- | :--- | :--- |
 | `glosador compliance cite [ref \| --list]` | Lee artículos congelados en `corpus/` del Rulepack y valida su `SHA-256` (`< 5 ms`). | `glosador compliance cite lfpiorpi:32` |
+| `glosador compliance rulepack-verify [--fecha YYYY-MM-DD]` | Verifica vigencia bitemporal (`[vigencia_inicio, vigencia_fin)`) e integridad `SHA-256` de `corpus/`. | `glosador compliance rulepack-verify --fecha 2026-12-05` |
 | `glosador compliance check-tx --input <json>` | Umbral LFPIORPI `8,025 UMA` (`$941,412.75 MXN`), acumulación móvil de `6` meses y tope de efectivo (`Art. 32`). | `glosador compliance check-tx --input examples/tx_apartado.json` |
 | `glosador compliance check-fiscal --input <json>` | Prorrateo de IVA (`casa habitación` exenta vs. `comercial` o `condo-hotel` al `16%`) y umbrales de efectivo LISR (`$2,000.00 MXN` deducibilidad, `$100,000.00 MXN` informativa). | `glosador compliance check-fiscal --input examples/tx_fiscal_mixto.json` |
 | `glosador compliance check-screen --input <json>` | Cruce local exacto (RFC/nombre) y aproximado (*fuzzy*, umbral por defecto `0.78`) contra `SAT_69B`, `SAT_49_BIS`, `SAT_69B_BIS`, `SAT_69`, `OFAC_SLS`, `ONU_UNSC`, `PDN_S3S`, `PDN_S3P`, `WORLD_BANK` y `GAFI_REFIPRE`. Acepta un `ScreenTarget` o un lote CRM. | `glosador compliance check-screen --input examples/crm_clientes_dificiles.json` |
-| `glosador compliance check-bc --input <json>` | Resolución de Beneficiario Controlador en cadenas societarias y fideicomisos (`> 15%` CFF vs. `> 25%` LFPIORPI), con `--stance conservadora\|literal` y emisión de `forks[]`. | `glosador compliance check-bc --input grafo.json --stance conservadora` |
+| `glosador compliance check-bc --input <json>` | Resolución de Beneficiario Controlador en cadenas societarias y fideicomisos (`> 15%` CFF vs. `> 25%` LFPIORPI), con `--stance conservadora\|literal` y emisión de `forks[]`. | `glosador compliance check-bc --input examples/bc_cli02.json --stance conservadora` |
 | `glosador compliance check-crm --input <json>` | Auditoría unificada de lote CRM (PLD + Fiscal + Listas) aplicando **Patrón Semáforo Opaco** (`Art. 38 LFPIORPI`: `public_gate` vs. `compliance_channel`). | `glosador compliance check-crm --input examples/crm_clientes_dificiles.json` |
+| `glosador compliance check-nom247 --input <json>` | Valida requisitos `NOM-247-SE-2021` / `LFPC` (desglose de costos, RPCA en preventa, licencia, carta de derechos, aviso y retracto `5` días) y emite `evidence_sha256` local. | `glosador compliance check-nom247 --input examples/nom247_apartado.json` |
+| `glosador compliance check-privacidad --input <json>` | Valida cumplimiento `LFPDPPP` / `RLFPDPPP` (aviso previo, consentimiento expreso patrimonial, transferencia notarial/autoridad, mecanismo ARCO y revisión humana). | `glosador compliance check-privacidad --input examples/privacidad_kyc.json` |
 
 ### Sincronización de listas externas (`sync lists`)
 
 ```bash
-glosador sync lists
+glosador sync lists --source <ruta_o_url> [--sha256 <hash>]
 ```
 
-Descarga y verifica por `SHA-256` el corte firmado `glosador.watchlist_snapshot.v1` generado por el proyecto separado `glosador-listas` (SAT, OFAC, ONU, PDN y Banco Mundial) para dejarlo listo en local sin exponer PII de tus clientes al exterior.
+Copia (desde ruta local) o descarga (desde URL HTTPS) y verifica por `SHA-256` el corte firmado `glosador.watchlist_snapshot.v1` generado por el proyecto separado `glosador-listas` (SAT, OFAC, ONU, PDN y Banco Mundial) para dejarlo listo en local (por defecto `~/.glosador/watchlists/latest.json`, configurable con `--dest`) sin exponer PII de tus clientes al exterior.
 
 ### Consulta abierta (requiere `GLOSADOR_API_KEY`)
 
@@ -101,6 +108,9 @@ glosador dof consultar "UMA 2026" --fecha 2026-01-01..2026-12-31
 
 - [`examples/tx_apartado.json`](./examples/tx_apartado.json): pago de `$450,000.00 MXN` acumulado con un pago previo de `$500,000.00 MXN` dentro de `6` meses (`$950,000.00 MXN >= $941,412.75 MXN` → dispara `PLD_ACUMULACION_6M`, código de salida `2`).
 - [`examples/tx_fiscal_mixto.json`](./examples/tx_fiscal_mixto.json): operación mixta terreno + construcción habitacional + construcción comercial con efectivo de `$50,000.00 MXN` para evaluar prorrateo de IVA y tope de deducibilidad en efectivo (`check-fiscal`).
+- [`examples/bc_cli02.json`](./examples/bc_cli02.json): grafo societario con fideicomiso en zona restringida (`FIDEI_404`), vehículos en BVI y Delaware y `4` personas físicas con `25%` cada una (grupo familiar) para evaluar Beneficiario Controlador y bifurcación `CFF` (`> 15%`) vs. `LFPIORPI` (`> 25%`) (`check-bc`).
+- [`examples/nom247_apartado.json`](./examples/nom247_apartado.json): preventa habitacional por `$6,500,000.00 MXN` (`185.5 m2`) sin folio RPCA ni cláusula de retracto de `5` días hábiles para validar `NOM-247-SE-2021` / `LFPC` y emisión de `evidence_sha256` (`check-nom247`).
+- [`examples/privacidad_kyc.json`](./examples/privacidad_kyc.json): expediente KYC con datos patrimoniales sin consentimiento expreso (`consentimiento_expreso_patrimonial: false`) para validar `LFPDPPP` / `RLFPDPPP` (`check-privacidad`).
 - [`examples/crm_clientes_dificiles.json`](./examples/crm_clientes_dificiles.json): catálogo de `10` prospectos **100 % ficticios** (`CLI-01` a `CLI-10`) que ejercitan los 7 canarios interpretativos (`C-01` a `C-07`), listas SAT/OFAC/PDN/Banco Mundial, fideicomisos en zona restringida, `USDC` y un control negativo (`CLI-10`).
 
 ---

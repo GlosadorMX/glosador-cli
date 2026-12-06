@@ -181,6 +181,36 @@ class BcInput(BaseModel):
     stance: PolicyStance = "conservadora"
 
 
+class Nom247Input(BaseModel):
+    """Entrada para pre-publicacion inmobiliaria NOM-247-SE-2021 y LFPC."""
+
+    fecha: date
+    inmueble_ref: str
+    precio_total_mxn: Decimal = Field(gt=0)
+    m2_construccion: Decimal = Field(gt=0)
+    es_preventa: bool = False
+    folio_rpca: str = ""
+    incluye_desglose_costos: bool = False
+    licencia_construccion_vigente: bool = False
+    carta_derechos_entregada: bool = False
+    aviso_privacidad_entregado: bool = False
+    clausula_retracto_5d: bool = False
+    acabados_declarados: str = ""
+
+
+class PrivacidadInput(BaseModel):
+    """Entrada para validacion LFPDPPP / RLFPDPPP sin envio de PII."""
+
+    fecha: date
+    aviso_privacidad_previo: bool = False
+    recaba_datos_patrimoniales_kyc: bool = True
+    consentimiento_expreso_patrimonial: bool = False
+    clausula_transferencias_autoridad_notario: bool = False
+    mecanismo_arco_activo: bool = False
+    revision_humana_decision_automatizada: bool = False
+    retencion_pii_en_nube_terceros: bool = False
+
+
 class Dictamen(BaseModel):
     """Contrato de salida compacto para agentes e integraciones."""
 

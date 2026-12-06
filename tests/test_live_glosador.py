@@ -10,13 +10,13 @@ from pathlib import Path
 
 import pytest
 
-from glosador_cli.mcp_client import GlosadorMcpClient
+from glosador_cli.mcp_client import GlosadorMcpClient, _read_dotenv_key
 
 ROOT = Path(__file__).resolve().parents[1]
 
 pytestmark = pytest.mark.skipif(
-    not os.getenv("GLOSADOR_API_KEY"),
-    reason="GLOSADOR_API_KEY no definida en el entorno",
+    not (os.getenv("GLOSADOR_API_KEY") or _read_dotenv_key()),
+    reason="GLOSADOR_API_KEY no definida ni en entorno ni en .env",
 )
 
 

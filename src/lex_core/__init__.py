@@ -12,12 +12,15 @@ from lex_core.models import (
     FiscalInput,
     Fundamento,
     InterpretiveFork,
+    Nom247Input,
+    PrivacidadInput,
     Rulepack,
     ScreenTarget,
     TxInput,
     TxPrevio,
     WatchlistMatch,
 )
+from lex_core.nom247_privacidad import check_nom247, check_privacidad
 from lex_core.rulepack import (
     RulepackStaleError,
     assert_vigente,
@@ -25,6 +28,7 @@ from lex_core.rulepack import (
     load_corpus_entry,
     load_rulepack,
     load_watchlist_bundle,
+    verify_rulepack_bundle,
 )
 from lex_core.screening import extract_targets_from_crm, screen_target
 
@@ -37,6 +41,8 @@ __all__ = [
     "FiscalInput",
     "Fundamento",
     "InterpretiveFork",
+    "Nom247Input",
+    "PrivacidadInput",
     "Rulepack",
     "RulepackStaleError",
     "ScreenTarget",
@@ -46,6 +52,8 @@ __all__ = [
     "assert_vigente",
     "check_bc",
     "check_fiscal",
+    "check_nom247",
+    "check_privacidad",
     "check_tx",
     "evaluate_crm_batch",
     "extract_targets_from_crm",
@@ -54,4 +62,5 @@ __all__ = [
     "load_rulepack",
     "load_watchlist_bundle",
     "screen_target",
+    "verify_rulepack_bundle",
 ]

@@ -87,13 +87,43 @@ def load_corpus_entry(ref: str, rp_dir: Path | None = None) -> CorpusEntry:
 def load_watchlist_bundle(
     rp_dir: Path | None = None, watchlists_path: Path | None = None
 ) -> dict[str, Any]:
-    """Carga el indice local de listas publicas incluido en el bundle o uno externo."""
+    """Carga listas locales: ruta explicita, 'auto' (~/.glosador/watchlists/latest.json) o demo."""
     if watchlists_path is not None:
-        return json.loads(watchlists_path.read_text(encoding="utf-8"))
+        if str(watchlists_path) == "auto":
+            synced = Path.home() / ".glosador" / "watchlists" / "latest.json"
+            if synced.is_file():
+                return json.loads(synced.read_text(encoding="utf-8"))
+        else:
+            return json.loads(watchlists_path.read_text(encoding="utf-8"))
     bundle_dir = get_bundle_dir(rp_dir)
     manifest = _load_manifest(bundle_dir)
     rel = manifest.get("watchlists_file", "watchlists/demo_watchlists.json")
     return json.loads((bundle_dir / rel).read_text(encoding="utf-8"))
+
+
+def verify_rulepack_bundle(
+    rp_dir: Path | None = None, *, fecha: date | None = None
+) -> dict[str, Any]:
+    """Verifica vigencia bitemporal, manifiesto, listas y SHA-256 de todo corpus/."""
+    bundle_dir = get_bundle_dir(rp_dir)
+    manifest = _load_manifest(bundle_dir)
+    rp = load_rulepack(bundle_dir)
+    assert_vigente(rp, fecha or date.today())
+
+    refs = list_corpus_refs(bundle_dir)
+    for ref in refs:
+        load_corpus_entry(ref, bundle_dir)
+
+    wl_data = load_watchlist_bundle(bundle_dir)
+    return {
+        "ok": True,
+        "version": rp.version,
+        "domain": manifest.get("domain", DEFAULT_DOMAIN),
+        "vigencia_inicio": rp.vigencia_inicio.isoformat(),
+        "vigencia_fin": rp.vigencia_fin.isoformat(),
+        "corpus_verified": len(refs),
+        "watchlist_entries": len(wl_data.get("entries", [])),
+    }
 
 
 def assert_vigente(rp: Rulepack, fecha: date) -> None:

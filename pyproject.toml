@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "glosador-cli"
-version = "0.1.0"
+version = "0.2.0"
 description = "CLI compacto para agentes de IA y motor determinista local de compliance inmobiliario"
 readme = "SKILL.md"
 requires-python = ">=3.12"

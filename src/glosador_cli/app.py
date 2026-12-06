@@ -12,18 +12,31 @@ from typing import Any
 import typer
 from pydantic import ValidationError
 
+from glosador_cli import __version__
 from glosador_cli.contract import ExitCode, emit, emit_error, ensure_utf8_stdio
 from lex_core.beneficial_owner import check_bc
 from lex_core.compliance import check_fiscal, check_tx
 from lex_core.crm_audit import evaluate_crm_batch
-from lex_core.models import BcInput, Dictamen, FiscalInput, PolicyStance, ScreenTarget, TxInput
+from lex_core.models import (
+    BcInput,
+    Dictamen,
+    FiscalInput,
+    Nom247Input,
+    PolicyStance,
+    PrivacidadInput,
+    ScreenTarget,
+    TxInput,
+)
+from lex_core.nom247_privacidad import check_nom247, check_privacidad
 from lex_core.rulepack import (
+    DEFAULT_VERSION,
     RulepackStaleError,
     get_bundle_dir,
     list_corpus_refs,
     load_corpus_entry,
     load_rulepack,
     load_watchlist_bundle,
+    verify_rulepack_bundle,
 )
 from lex_core.screening import extract_targets_from_crm, screen_target
 
@@ -73,9 +86,25 @@ def _pick(local: Any, global_val: Any, default: Any = None) -> Any:
     return default
 
 
+def _version_callback(value: bool) -> None:
+    if value:
+        emit(
+            {
+                "ok": True,
+                "name": "glosador-cli",
+                "version": __version__,
+                "rulepack": DEFAULT_VERSION,
+            },
+            exit_code=ExitCode.OK,
+        )
+
+
 @app.callback()
 def _root_callback(
     ctx: typer.Context,
+    version: bool = typer.Option(
+        False, "--version", "-V", callback=_version_callback, is_eager=True, help="Muestra version JSON."
+    ),
     format: str | None = typer.Option(None, "--format", help="json-min o json."),
     fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
     limit: int | None = typer.Option(None, "--limit", help="Maximo de elementos en listas."),
@@ -450,6 +479,85 @@ def cmd_check_crm(
     )
 
 
+@compliance_app.command("check-nom247")
+def cmd_check_nom247(
+    ctx: typer.Context,
+    input: str = typer.Option(..., "--input", help="JSON Nom247Input de publicacion/apartado o '-'."),
+    rulepack: Path | None = typer.Option(None, "--rulepack", help="Rulepack local."),
+    format: str | None = typer.Option(None, "--format", help="json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda dictamen completo en disco."),
+) -> None:
+    """Valida requisitos NOM-247-SE-2021/LFPC y genera evidence_sha256 local."""
+    o = _opts(ctx)
+    _run_compliance(
+        input_path=input,
+        model_cls=Nom247Input,
+        evaluator=check_nom247,
+        opts=o,
+        fmt=format,
+        fields=fields,
+        out=out,
+        rulepack_path=rulepack,
+    )
+
+
+@compliance_app.command("check-privacidad")
+def cmd_check_privacidad(
+    ctx: typer.Context,
+    input: str = typer.Option(..., "--input", help="JSON PrivacidadInput o '-'."),
+    rulepack: Path | None = typer.Option(None, "--rulepack", help="Rulepack local."),
+    format: str | None = typer.Option(None, "--format", help="json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda dictamen completo en disco."),
+) -> None:
+    """Valida cumplimiento LFPDPPP / RLFPDPPP (aviso, consentimiento expreso y ARCO)."""
+    o = _opts(ctx)
+    _run_compliance(
+        input_path=input,
+        model_cls=PrivacidadInput,
+        evaluator=check_privacidad,
+        opts=o,
+        fmt=format,
+        fields=fields,
+        out=out,
+        rulepack_path=rulepack,
+    )
+
+
+@compliance_app.command("rulepack-verify")
+def cmd_rulepack_verify(
+    ctx: typer.Context,
+    fecha: str | None = typer.Option(None, "--fecha", help="Fecha YYYY-MM-DD para validar vigencia."),
+    rulepack: Path | None = typer.Option(None, "--rulepack", help="Directorio del Rulepack."),
+    format: str | None = typer.Option(None, "--format", help="json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda reporte de integridad en disco."),
+) -> None:
+    """Verifica vigencia bitemporal y SHA-256 de todos los archivos del corpus/."""
+    o = _opts(ctx)
+    resolved_fmt = _pick(format, o.fmt)
+    resolved_fields = _pick(fields, o.fields)
+    resolved_out = _pick(out, o.out)
+    resolved_rp = _pick(rulepack, o.rulepack)
+
+    eval_date: date | None = None
+    if fecha:
+        try:
+            eval_date = date.fromisoformat(fecha)
+        except ValueError:
+            emit_error("INVALID_INPUT", f"Fecha invalida: {fecha}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+
+    try:
+        report = verify_rulepack_bundle(resolved_rp, fecha=eval_date)
+    except RulepackStaleError as exc:
+        emit_error("RULEPACK_STALE", str(exc), ExitCode.RULEPACK_STALE, fmt=resolved_fmt, extra={"rp": exc.version})
+    except (FileNotFoundError, KeyError, ValueError, OSError) as exc:
+        emit_error("CORPUS_CORRUPT", str(exc), ExitCode.SOURCE_UNVERIFIABLE, fmt=resolved_fmt)
+
+    emit(report, exit_code=ExitCode.OK, fmt=resolved_fmt, fields=resolved_fields, out=resolved_out)
+
+
 @sync_app.command("lists")
 def cmd_sync_lists(
     ctx: typer.Context,
@@ -715,6 +823,33 @@ def _command_schemas() -> dict[str, dict[str, Any]]:
                     "stance": {"type": "string", "enum": ["conservadora", "literal"]},
                 },
                 "required": ["clientes"],
+            },
+            "output_schema": {"type": "object"},
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+        "compliance check-nom247": {
+            "cmd": "compliance check-nom247",
+            "local_only": True,
+            "input_schema": Nom247Input.model_json_schema(),
+            "output_schema": dictamen_schema,
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+        "compliance check-privacidad": {
+            "cmd": "compliance check-privacidad",
+            "local_only": True,
+            "input_schema": PrivacidadInput.model_json_schema(),
+            "output_schema": dictamen_schema,
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+        "compliance rulepack-verify": {
+            "cmd": "compliance rulepack-verify",
+            "local_only": True,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "fecha": {"type": "string"},
+                    "rulepack": {"type": "string"},
+                },
             },
             "output_schema": {"type": "object"},
             "exit_codes": _EXIT_CODES_DOC,

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from lex_core.beneficial_owner import check_bc
 from lex_core.compliance import check_fiscal, check_tx
-from lex_core.models import FiscalInput, PolicyStance, Rulepack, TxInput
+from lex_core.models import BcInput, FiscalInput, PolicyStance, Rulepack, TxInput
 from lex_core.screening import extract_targets_from_crm, screen_target
 
 _SEV_RANK = {"INFO": 0, "WARN": 1, "BLOCK": 2}
@@ -39,6 +40,12 @@ def evaluate_crm_batch(
             fi_raw.setdefault("stance", stance)
             fi_model = FiscalInput.model_validate(fi_raw)
             dictamenes.append(check_fiscal(fi_model, rp))
+
+        if "bc_graph" in c and c["bc_graph"] is not None:
+            bc_raw = dict(c["bc_graph"])
+            bc_raw.setdefault("stance", stance)
+            bc_model = BcInput.model_validate(bc_raw)
+            dictamenes.append(check_bc(bc_model, rp))
 
         target = targets_by_id[cid]
         d_screen = screen_target(

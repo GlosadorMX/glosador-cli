@@ -1,0 +1,10 @@
+{
+  "fecha": "2026-12-05",
+  "aviso_privacidad_previo": true,
+  "recaba_datos_patrimoniales_kyc": true,
+  "consentimiento_expreso_patrimonial": false,
+  "clausula_transferencias_autoridad_notario": true,
+  "mecanismo_arco_activo": true,
+  "revision_humana_decision_automatizada": true,
+  "retencion_pii_en_nube_terceros": false
+}

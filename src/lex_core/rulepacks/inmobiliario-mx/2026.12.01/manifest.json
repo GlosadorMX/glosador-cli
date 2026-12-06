@@ -20,6 +20,12 @@
     "lisr:27_III": "corpus/lisr/27_III.json",
     "lisr:76_XV": "corpus/lisr/76_XV.json",
     "dof:gJ2kbEkqt5vBvmBiebg": "corpus/dof/gJ2kbEkqt5vBvmBiebg.json",
-    "dof:gYRqloDzM8TRLYf-GdQ": "corpus/dof/gYRqloDzM8TRLYf-GdQ.json"
+    "dof:gYRqloDzM8TRLYf-GdQ": "corpus/dof/gYRqloDzM8TRLYf-GdQ.json",
+    "lfpc:56": "corpus/lfpc/56.json",
+    "lfpc:73": "corpus/lfpc/73.json",
+    "lfpc:73_Bis": "corpus/lfpc/73_Bis.json",
+    "lfpdppp:7": "corpus/lfpdppp/7.json",
+    "lfpdppp:15": "corpus/lfpdppp/15.json",
+    "nom_247_se_2021:5.1": "corpus/nom_247/5_1.json"
   }
 }
