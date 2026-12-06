@@ -38,7 +38,7 @@ class UserProfile(BaseModel):
     schema_version: Literal["glosador.profile.v1"] = PROFILE_SCHEMA_VERSION
     name: str
     stance: PolicyStance = "conservadora"
-    default_format: Literal["json-min", "json"] | None = None
+    default_format: Literal["json-min", "json", "text"] | None = None
     rulepack_path: str | None = None
     watchlists_mode: Literal["demo", "auto"] = "demo"
     mcp_url: str = DEFAULT_MCP_URL

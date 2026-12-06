@@ -11,9 +11,10 @@ description: CLI compacto (v0.2.0) para consultar legislacion mexicana vigente y
    - `glosador schema` o `glosador schema <cmd>` → lista comandos y esquemas antes de armar un JSON o flags.
    - `glosador profile init|list|show|use` (y `--profile <nombre>` o `GLOSADOR_HOME`) → aisla postura, formato y `watchlists/latest.json` por despacho sin guardar secretos en disco.
 
-2. **Ahorro de contexto**:
-   - Fuera de TTY sale `json-min` en una linea.
+2. **Ahorro de contexto y formato**:
+   - Fuera de TTY sale `json-min` en una linea (para humanos `--format text` imprime texto limpio).
    - Usa `--fields k1,k2`, `--limit N` (listas/clientes), `--out archivo.json` (recibo en stdout) e `--input -` (`stdin`).
+   - `glosador install-skill [--target agents|claude|codex|cursor]` copia esta skill a la carpeta local del agente.
 
 3. **Vertical `compliance` (100% local, 0 red, 0 PII a la nube)**:
    - `glosador compliance cite [ref | --list]` → texto congelado de `corpus/` del Rulepack (sin llamar a la nube).

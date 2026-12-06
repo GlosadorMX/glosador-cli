@@ -15,6 +15,8 @@ Requiere **Python `>= 3.12`**.
 ```bash
 uv venv
 uv pip install -e ".[dev]"
+# O global en tu PATH para cualquier agente/carpeta:
+uv tool install .
 ```
 
 ### Con `pip` estándar
@@ -30,6 +32,7 @@ Verifica la instalación y diagnóstico local ejecutando:
 
 ```bash
 glosador doctor
+glosador install-skill --target agents
 glosador --version
 glosador schema
 ```
@@ -57,8 +60,9 @@ glosador --profile despacho_a compliance check-crm --input examples/crm_clientes
 2. **Capa abierta (`glosador ley | dof | juris | biblioteca | radar | cuenta | feedback`, `sync`)**: única capa que usa red (`httpx` cargado bajo demanda) hacia `https://mcp.glosador.com.mx/mcp` mediante `GLOSADOR_API_KEY` (entorno o `.env`). Podan campos pesados (`embedding_v1`, `raw_json`, texto de 119 KB en índice), reintentan `1` vez solo en lecturas transitorias (`0` en escrituras) y permiten `--raw` si se requiere el JSON íntegro del servidor.
 3. **Ayuda, formato y recorte de contexto**:
    - Todo comando y subcomando soporta `-h` y `--help` con descripción, opciones, ejemplos y códigos de salida; invocar `glosador` o cualquier grupo (`profile`, `compliance`, `sync`, `ley`, `dof`, `juris`, `biblioteca`, `radar`, `cuenta`, `feedback`) sin subcomando imprime su ayuda con salida `0`.
-   - Fuera de TTY emite `json-min` en una sola línea sin códigos ANSI; en TTY emite `json` legible.
-   - Banderas transversales: `--profile <nombre>` (sobreescribe `GLOSADOR_PROFILE` y perfil activo), `--format json-min|json`, `--fields k1,k2`, `--limit N`, `--out archivo.json` (guarda el dictamen completo en disco y devuelve recibo compacto en `stdout`), `--raw` (en comandos remotos), `--rulepack <ruta>` e `--input -` para leer desde `stdin`.
+   - Fuera de TTY emite `json-min` en una sola línea sin códigos ANSI; en TTY emite `json` legible; para lectura humana en consola usa `--format text` (o `--default-format text` en tu perfil).
+   - Banderas transversales: `--profile <nombre>` (sobreescribe `GLOSADOR_PROFILE` y perfil activo), `--format json-min|json|text`, `--fields k1,k2`, `--limit N`, `--out archivo.json` (guarda el dictamen completo en disco y devuelve recibo compacto en `stdout`), `--raw` (en comandos remotos), `--rulepack <ruta>` e `--input -` para leer desde `stdin`.
+   - Para que cualquier agente de IA local descubra el CLI automáticamente, instala la skill con `glosador install-skill` (soporta `--target agents|claude|codex|cursor`, `--dest` y `--print`).
 
 Para la arquitectura técnica detallada basada en el código fuente, consulta [`docs/ARQUITECTURA.md`](./docs/ARQUITECTURA.md).
 
@@ -70,6 +74,7 @@ Para la arquitectura técnica detallada basada en el código fuente, consulta [`
 
 ```bash
 glosador doctor
+glosador install-skill --target agents
 glosador --version
 glosador schema
 glosador schema compliance check-tx

@@ -25,5 +25,8 @@ glosador = "glosador_cli.app:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/lex_core", "src/glosador_cli"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"SKILL.md" = "glosador_cli/SKILL.md"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -254,7 +254,7 @@ def _root_callback(
         help="Muestra version JSON y sale con codigo 0.",
     ),
     format: str | None = typer.Option(
-        None, "--format", help="Formato de salida: json-min o json (default json-min no-TTY)."
+        None, "--format", help="Formato de salida: json-min, json o text (default json-min no-TTY)."
     ),
     fields: str | None = typer.Option(
         None, "--fields", help="Llaves top-level separadas por coma para recortar salida."
@@ -1242,6 +1242,118 @@ def cmd_doctor(
     )
 
 
+_SKILL_TARGET_SUBDIRS: dict[str, Path] = {
+    "agents": Path(".agents") / "skills" / "glosador-cli" / "SKILL.md",
+    "claude": Path(".claude") / "skills" / "glosador-cli" / "SKILL.md",
+    "codex": Path(".codex") / "skills" / "glosador-cli" / "SKILL.md",
+    "cursor": Path(".cursor") / "skills" / "glosador-cli" / "SKILL.md",
+}
+
+
+def _find_skill_source() -> Path:
+    pkg_skill = Path(__file__).resolve().parent / "SKILL.md"
+    if pkg_skill.is_file():
+        return pkg_skill
+    repo_skill = Path(__file__).resolve().parents[2] / "SKILL.md"
+    if repo_skill.is_file():
+        return repo_skill
+    raise FileNotFoundError("No se encontro SKILL.md en el paquete ni en el repositorio.")
+
+
+@app.command(
+    "install-skill",
+    short_help="Instala SKILL.md para agentes locales.",
+    epilog=_epilog([
+        "glosador install-skill",
+        "glosador install-skill --target claude --overwrite",
+        "glosador install-skill --print",
+    ]),
+)
+def cmd_install_skill(
+    ctx: typer.Context,
+    target: str = typer.Option(
+        "agents", "--target", help="Destino predefinido: agents, claude, codex o cursor."
+    ),
+    dest: Path | None = typer.Option(
+        None, "--dest", help="Ruta alternativa (archivo .md o carpeta destino)."
+    ),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Reemplaza SKILL.md si ya existe."),
+    print_only: bool = typer.Option(False, "--print", help="Imprime SKILL.md sin escribir archivos."),
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min, json o text."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda recibo completo en disco."),
+) -> None:
+    """Copia SKILL.md a tu carpeta local de skills para que agentes descubran `glosador` (0 red)."""
+    import shutil
+
+    o = _opts(ctx)
+    pre_fmt = _pick(format, o.fmt)
+    prof, _ = _resolve_profile_or_exit(o, fmt=pre_fmt)
+    resolved_fmt = _resolve_fmt(format, o, prof)
+
+    try:
+        src_path = _find_skill_source()
+        skill_text = src_path.read_text(encoding="utf-8")
+    except (FileNotFoundError, OSError) as exc:
+        emit_error("SOURCE_UNVERIFIABLE", str(exc), ExitCode.SOURCE_UNVERIFIABLE, fmt=resolved_fmt)
+
+    if print_only:
+        click.echo(skill_text, nl=False)
+        raise typer.Exit(code=int(ExitCode.OK))
+
+    clean_target = target.strip().lower()
+    if dest is not None:
+        target_path = dest if dest.suffix.lower() == ".md" else (dest / "SKILL.md")
+        target_label = "custom"
+    else:
+        rel = _SKILL_TARGET_SUBDIRS.get(clean_target)
+        if rel is None:
+            emit_error(
+                "INVALID_INPUT",
+                f"target invalido: {target}. Usa: {', '.join(_SKILL_TARGET_SUBDIRS)}",
+                ExitCode.INVALID_INPUT,
+                fmt=resolved_fmt,
+            )
+        target_path = Path.home() / rel
+        target_label = clean_target
+
+    if target_path.exists() and not overwrite:
+        emit_error(
+            "SKILL_EXISTS",
+            f"Ya existe {target_path} (usa --overwrite para reemplazar).",
+            ExitCode.INVALID_INPUT,
+            fmt=resolved_fmt,
+        )
+
+    try:
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_bytes = skill_text.encode("utf-8")
+        target_path.write_bytes(raw_bytes)
+    except OSError as exc:
+        emit_error("INVALID_INPUT", f"No se pudo escribir SKILL.md: {exc}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+
+    in_path = bool(shutil.which("glosador"))
+    hint = (
+        "Listo: el ejecutable 'glosador' ya esta disponible en PATH."
+        if in_path
+        else "Instala 'glosador' en PATH con: uv tool install . (o pipx install .)"
+    )
+    emit(
+        {
+            "ok": True,
+            "target": target_label,
+            "path": str(target_path),
+            "bytes": len(raw_bytes),
+            "executable_in_path": in_path,
+            "hint": hint,
+        },
+        exit_code=ExitCode.OK,
+        fmt=resolved_fmt,
+        fields=_pick(fields, o.fields),
+        out=_pick(out, o.out),
+    )
+
+
 _EXIT_CODES_DOC = {
     "0": "limpio",
     "2": "alerta_o_bloqueo_normativo",
@@ -1421,6 +1533,21 @@ def _command_schemas() -> dict[str, dict[str, Any]]:
                     "txt": {"type": "string"},
                 },
             },
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+        "install-skill": {
+            "cmd": "install-skill",
+            "local_only": True,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "enum": ["agents", "claude", "codex", "cursor"], "default": "agents"},
+                    "dest": {"type": "string"},
+                    "overwrite": {"type": "boolean", "default": False},
+                    "print": {"type": "boolean", "default": False},
+                },
+            },
+            "output_schema": {"type": "object"},
             "exit_codes": _EXIT_CODES_DOC,
         },
         **mcp_command_schemas(_EXIT_CODES_DOC),

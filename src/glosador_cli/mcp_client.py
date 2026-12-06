@@ -375,6 +375,26 @@ def normalize_ley_leer(raw: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _strip_html(text: Any) -> str:
+    return _TAG_RE.sub("", str(text or "")).strip()
+
+
+def _parse_materia(val: Any) -> Any:
+    if isinstance(val, str):
+        stripped = val.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, list):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
+    return val
+
+
 def normalize_ley_estructura(raw: dict[str, Any]) -> dict[str, Any]:
     """Compacta la estructura completa de una ley evitando volcar ~119 KB."""
     d = _unwrap_data(raw)
@@ -393,7 +413,7 @@ def normalize_ley_estructura(raw: dict[str, Any]) -> dict[str, Any]:
                 {
                     "id": sec.get("id") or sec.get("section_id"),
                     "tipo": sec.get("tipo") or sec.get("kind"),
-                    "titulo": sec.get("titulo") or sec.get("nombre") or sec.get("title"),
+                    "titulo": sec.get("titulo") or sec.get("nombre") or sec.get("title") or sec.get("value"),
                     "rango": sec.get("rango") or sec.get("range"),
                     "arts": sec.get("total_articulos") or sec.get("articulos_count"),
                 }
@@ -556,11 +576,11 @@ def normalize_jurisprudencia_consultar(raw: dict[str, Any]) -> dict[str, Any]:
                     "clave": r.get("clave"),
                     "tipo": r.get("tipo"),
                     "rubro": r.get("rubro"),
-                    "materia": r.get("materia"),
+                    "materia": _parse_materia(r.get("materia")),
                     "epoca": r.get("epoca"),
                     "instancia": r.get("instancia"),
                     "fecha": r.get("fecha_publicacion"),
-                    "snippet": r.get("snippet"),
+                    "snippet": _strip_html(r.get("snippet")),
                     "citable": r.get("citable"),
                     "url": r.get("glosador_url") or r.get("authority_url"),
                 }
@@ -577,7 +597,7 @@ def normalize_jurisprudencia_consultar(raw: dict[str, Any]) -> dict[str, Any]:
             "items": items,
         }
         if d.get("truncated") and d.get("nota_truncado"):
-            out["nota_truncado"] = d["nota_truncado"]
+            out["nota_truncado"] = str(d["nota_truncado"]).replace("max_resultados", "--limit")
         return _omit_empty(out)
 
     if d.get("citable") is False:
@@ -594,7 +614,7 @@ def normalize_jurisprudencia_consultar(raw: dict[str, Any]) -> dict[str, Any]:
             "tipo": d.get("tipo"),
             "rubro": rubro,
             "subtitulo": d.get("subtitulo"),
-            "materia": d.get("materia"),
+            "materia": _parse_materia(d.get("materia")),
             "epoca": d.get("epoca"),
             "instancia": d.get("instancia"),
             "organo": d.get("organo_jurisdiccional"),

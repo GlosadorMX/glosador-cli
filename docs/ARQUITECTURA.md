@@ -35,12 +35,13 @@ flowchart TB
 
 ## 2. Inventario real de comandos y módulos
 
-Raíz (`glosador`), 10 grupos (`profile`, `compliance`, `sync`, `ley`, `dof`, `juris`, `biblioteca`, `radar`, `cuenta`, `feedback`) y 29 comandos hoja (`doctor`, `schema` + 27 subcomandos) implementados en [src/glosador_cli/app.py](../src/glosador_cli/app.py) y [src/glosador_cli/mcp_commands.py](../src/glosador_cli/mcp_commands.py):
+Raíz (`glosador`), 10 grupos (`profile`, `compliance`, `sync`, `ley`, `dof`, `juris`, `biblioteca`, `radar`, `cuenta`, `feedback`) y 30 comandos hoja (`doctor`, `install-skill`, `schema` + 27 subcomandos) implementados en [src/glosador_cli/app.py](../src/glosador_cli/app.py) y [src/glosador_cli/mcp_commands.py](../src/glosador_cli/mcp_commands.py):
 
 | Comando CLI | Red / API Key | Función CLI | Motor / Módulo destino |
 | :--- | :--- | :--- | :--- |
 | `glosador` / `-V` / `--version` | No / No | `_root_callback`, `_version_callback` | `glosador_cli.__version__`, `DEFAULT_VERSION` |
 | `glosador doctor` | No / No | `cmd_doctor` | `profiles.py` + `verify_rulepack_bundle` + `check_api_key_configured` |
+| `glosador install-skill` | No / No | `cmd_install_skill` | Copia `SKILL.md` a `.agents`/`.claude`/`.codex`/`.cursor` |
 | `glosador schema [cmd...]` | No / No | `cmd_schema` | `_command_schemas()` + `mcp_command_schemas()` |
 | `glosador profile init\|list\|show\|use` | No / No | `cmd_profile_*` | `glosador_cli.profiles` (`UserProfile`, `GLOSADOR_HOME`) |
 | `glosador compliance check-tx` | No / No | `cmd_check_tx` | `lex_core.compliance.check_tx` (`TxInput`) |
@@ -112,9 +113,9 @@ El bundle activo vive embebido en `src/lex_core/rulepacks/inmobiliario-mx/2026.1
 
 ## 6. Contrato de salida, ayuda y códigos de salida
 
-- **Formato**: fuera de TTY, `resolve_format()` selecciona `json-min` (una línea compacta UTF-8 sin ANSI); en TTY selecciona `json` indentado. `--format` inválido retorna JSON `INVALID_INPUT` con exit `3`.
+- **Formato**: fuera de TTY, `resolve_format()` selecciona `json-min` (una línea compacta UTF-8 sin ANSI); en TTY selecciona `json` indentado; `--format text` (o `--default-format text` en perfil) renderiza artículos, tesis, listados y dictámenes para lectura humana en consola. `--format` inválido retorna JSON `INVALID_INPUT` con exit `3`.
 - **Recorte de contexto**: `--fields` filtra llaves top-level, `--limit` recorta `items[]`, y `--out` guarda el JSON completo en disco emitiendo un recibo corto en `stdout`.
-- **Ayuda y errores de uso**: raíz, los 10 grupos (`profile`, `compliance`, `sync`, `ley`, `dof`, `juris`, `biblioteca`, `radar`, `cuenta`, `feedback`) y los 29 comandos hoja soportan `-h` y `--help` con ejemplos y códigos de salida. Invocar raíz o grupo sin subcomando imprime su ayuda y sale con `0`. `_GlosadorGroup.main()` intercepta `click_exceptions.UsageError` y fuerza salida `3` para evitar colisión con `ExitCode.ALERT` (`2`).
+- **Ayuda y errores de uso**: raíz, los 10 grupos (`profile`, `compliance`, `sync`, `ley`, `dof`, `juris`, `biblioteca`, `radar`, `cuenta`, `feedback`) y los 30 comandos hoja soportan `-h` y `--help` con ejemplos y códigos de salida. Invocar raíz o grupo sin subcomando imprime su ayuda y sale con `0`. `_GlosadorGroup.main()` intercepta `click_exceptions.UsageError` y fuerza salida `3` para evitar colisión con `ExitCode.ALERT` (`2`).
 - **Exit codes**: `0` (`OK`), `2` (`ALERT`: `WARN`/`BLOCK`), `3` (`INVALID_INPUT`), `4` (`RULEPACK_STALE`), `5` (`AUTH_ERROR`), `6` (`SOURCE_UNVERIFIABLE`).
 
 ---
@@ -124,7 +125,8 @@ El bundle activo vive embebido en `src/lex_core/rulepacks/inmobiliario-mx/2026.1
 - **Suite de pruebas (`tests/`)**:
   - `test_lex_core.py`: límites exactos de UMA (`8,024.99` vs `8,025.00`), ventana móvil 6M, tope efectivo Art. 32 / V Bis, prorrateo IVA y rulepack vencido.
   - `test_cli_contract.py`: `json-min` sin ANSI, `--fields`, `--out`, `schema` y códigos `0/2/3/4/5`.
-  - `test_cli_help.py`: `-h` y `--help` sin truncamiento en raíz, 10 grupos y 29 comandos hoja, invocación vacía (`0`), errores de uso (`3`, nunca `2`), `--format` inválido (`3`) y `--stance` en `check-fiscal`.
+  - `test_cli_help.py`: `-h` y `--help` sin truncamiento en raíz, 10 grupos y 30 comandos hoja, invocación vacía (`0`), errores de uso (`3`, nunca `2`), `--format` inválido (`3`) y `--stance` en `check-fiscal`.
+  - `test_usability.py`: `value` en `ley estructura`, limpieza de `materia`/HTML en `juris`, `--format text` y `install-skill` (`--print`, `--dest`, `--overwrite`, 0 red).
   - `test_mcp_commands.py`: cobertura de las 12 herramientas MCP, reintento en lectura vs. `0` en escritura, poda de vectores/bloats, `--raw`, clasificación `5`/`6` y validaciones de uso (`3`).
   - `test_profiles_and_doctor.py`: ciclo `profile init/list/show/use`, modo *zero-config*, rechazo de traversal/secretos literales, aislamiento entre despachos en `sync lists` + `check-screen`, herencia/sobreescritura de `stance`, `doctor` (`0`/`4`/`6`) y aislamiento de red/PII.
   - `test_pii_isolation.py`: bloqueo de `socket.socket` y ausencia de `httpx` en `compliance`.
@@ -143,7 +145,7 @@ El bundle activo vive embebido en `src/lex_core/rulepacks/inmobiliario-mx/2026.1
 Definido en [pyproject.toml](../pyproject.toml):
 - `name = "glosador-cli"`, `version = "0.2.0"`, `requires-python = ">=3.12"`.
 - Dependencias mínimas: `typer>=0.12`, `pydantic>=2.7`, `httpx>=0.27` (`dev = ["pytest>=8.0"]`).
-- Build backend `hatchling` con `packages = ["src/lex_core", "src/glosador_cli"]`, empaquetando dentro del `.whl` los `21` JSON de `corpus/` y `watchlists/demo_watchlists.json`.
+- Build backend `hatchling` con `packages = ["src/lex_core", "src/glosador_cli"]`, empaquetando dentro del `.whl` los `21` JSON de `corpus/`, `watchlists/demo_watchlists.json` y `SKILL.md`.
 - Entrypoint de consola: `glosador = "glosador_cli.app:main"`.
 
 ---

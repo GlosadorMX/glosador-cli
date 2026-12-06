@@ -33,6 +33,7 @@ GROUP_PATHS: list[list[str]] = [
 
 LEAF_PATHS: list[list[str]] = [
     ["doctor"],
+    ["install-skill"],
     ["schema"],
     ["profile", "init"],
     ["profile", "list"],

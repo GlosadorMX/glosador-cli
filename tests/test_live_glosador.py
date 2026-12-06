@@ -46,10 +46,18 @@ def test_live_ley_and_dof_vs_mcp() -> None:
     assert json.loads(cli_buscar)["items"][0]["doc"] == "lfpiorpi"
     est_data = json.loads(cli_est)
     assert est_data["doc"] == "lfpiorpi"
+    assert est_data["items"] and est_data["items"][0].get("titulo")
     assert json.loads(cli_leer)["citable"] is True
     assert json.loads(cli_batch)["exitosas"] >= 2
     assert json.loads(cli_dof)["ok"] is True
-    assert json.loads(cli_juris)["ok"] is True
+    juris_data = json.loads(cli_juris)
+    assert juris_data["ok"] is True
+    if juris_data.get("items"):
+        j0 = juris_data["items"][0]
+        if "materia" in j0:
+            assert isinstance(j0["materia"], list)
+        if "snippet" in j0:
+            assert "<b>" not in j0["snippet"]
     assert json.loads(cli_bib)["ok"] is True
     assert json.loads(cli_radar)["ok"] is True
     assert json.loads(cli_planes)["items"]
