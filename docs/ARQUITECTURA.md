@@ -13,16 +13,20 @@ Documento técnico basado estrictamente en el código implementado en `c:\Users\
 
 ```mermaid
 flowchart TB
-    IN["Usuario o Agente IA"] --> GRP["_GlosadorGroup (app.py: -h/--help, --version, UsageError -> exit 3)"]
+    IN["Usuario o Agente IA (--profile opcional)"] --> GRP["_GlosadorGroup (app.py: -h/--help, --version, UsageError -> exit 3)"]
+    GRP -->|"profile init|list|show|use"| PROF["Perfiles locales (profiles.py -> GLOSADOR_HOME/profiles/<name>/, 0 secretos)"]
+    GRP -->|"doctor"| DOC["Diagnostico local (CLI, Python, perfil, Rulepack SHA-256, API key bool)"]
     GRP -->|"schema [cmd]"| SCH["Descubrimiento progresivo (_command_schemas)"]
     GRP -->|"compliance ..."| LOCAL["Capa Local 100% offline (0 red, 0 httpx, 0 PII)"]
     GRP -->|"sync lists"| SYNC["Sincronizacion de snapshots (ruta local o HTTPS)"]
-    GRP -->|"ley | dof"| CLOUD["Capa Nube: mcp_client.py (httpx diferido + GLOSADOR_API_KEY)"]
+    GRP -->|"ley | dof"| CLOUD["Capa Nube: mcp_client.py (httpx diferido + api_key_env)"]
 
+    PROF -.->|"defaults + watchlists aisladas"| LOCAL
+    PROF -.->|"api_key_env + mcp_url"| CLOUD
     LOCAL --> CORE["lex_core (compliance, screening, beneficial_owner, crm_audit, nom247_privacidad)"]
     CORE --> BUNDLE["Bundle inmutable inmobiliario-mx/2026.12.01/ (params, 21 corpus/*.json, watchlists)"]
     CORE --> OUT["contract.emit(): json-min no-TTY, --fields, --limit, --out -> ExitCode 0/2/3/4/6"]
-    SYNC -->|"Valida schema_version + SHA-256"| DEST["~/.glosador/watchlists/latest.json"]
+    SYNC -->|"Valida schema_version + SHA-256"| DEST["GLOSADOR_HOME/profiles/<name>/watchlists/latest.json o watchlists/latest.json"]
     CLOUD -->|"Streamable HTTP JSON-RPC + SSE"| MCP["https://mcp.glosador.com.mx/mcp"]
     MCP --> OUT2["Normalizadores compactos -> ExitCode 0/3/5/6"]
 ```
@@ -31,12 +35,14 @@ flowchart TB
 
 ## 2. Inventario real de comandos y módulos
 
-Raíz (`glosador`), 4 grupos (`compliance`, `sync`, `ley`, `dof`) y 14 subcomandos implementados en [src/glosador_cli/app.py](../src/glosador_cli/app.py):
+Raíz (`glosador`), 5 grupos (`profile`, `compliance`, `sync`, `ley`, `dof`) y 19 subcomandos implementados en [src/glosador_cli/app.py](../src/glosador_cli/app.py):
 
 | Comando CLI | Red / API Key | Función CLI | Motor / Módulo destino |
 | :--- | :--- | :--- | :--- |
 | `glosador` / `-V` / `--version` | No / No | `_root_callback`, `_version_callback` | `glosador_cli.__version__`, `DEFAULT_VERSION` |
+| `glosador doctor` | No / No | `cmd_doctor` | `profiles.py` + `verify_rulepack_bundle` + `check_api_key_configured` |
 | `glosador schema [cmd...]` | No / No | `cmd_schema` | `_command_schemas()` + `.model_json_schema()` |
+| `glosador profile init\|list\|show\|use` | No / No | `cmd_profile_*` | `glosador_cli.profiles` (`UserProfile`, `GLOSADOR_HOME`) |
 | `glosador compliance check-tx` | No / No | `cmd_check_tx` | `lex_core.compliance.check_tx` (`TxInput`) |
 | `glosador compliance check-fiscal` | No / No | `cmd_check_fiscal` | `lex_core.compliance.check_fiscal` (`FiscalInput`) |
 | `glosador compliance cite` | No / No | `cmd_compliance_cite` | `lex_core.rulepack.list_corpus_refs` / `load_corpus_entry` |
@@ -52,6 +58,7 @@ Raíz (`glosador`), 4 grupos (`compliance`, `sync`, `ley`, `dof`) y 14 subcomand
 | `glosador dof consultar` | Sí / Sí | `cmd_dof_consultar` | `mcp_client.GlosadorMcpClient` + `normalize_dof_consultar` |
 
 Módulos complementarios:
+- [src/glosador_cli/profiles.py](../src/glosador_cli/profiles.py): `UserProfile`, `GLOSADOR_HOME`, validación anti-*traversal* (`^[a-z0-9][a-z0-9_-]{0,31}$`), aislamiento por perfil y rechazo estricto de secretos literales en `api_key_env`.
 - [src/glosador_cli/contract.py](../src/glosador_cli/contract.py): `ExitCode`, `ensure_utf8_stdio`, `resolve_format`, `apply_fields_and_limit`, `emit`, `emit_error`.
 - [src/lex_core/models.py](../src/lex_core/models.py): modelos Pydantic v2 (`Decimal` para montos y participaciones), `Dictamen`, `InterpretiveFork`, `CorpusEntry`, `WatchlistMatch`.
 - [src/glosador_cli/modules/\_\_init\_\_.py](../src/glosador_cli/modules/__init__.py): espacio reservado para módulos futuros (`firm` y plugins).
@@ -90,9 +97,10 @@ El bundle activo vive embebido en `src/lex_core/rulepacks/inmobiliario-mx/2026.1
 
 ## 5. Operación offline/local, límites de red y manejo de datos (PII)
 
-- **Cero PII hacia la nube**: ningún comando bajo `glosador compliance` realiza llamadas de red ni carga `httpx` o `glosador_cli.mcp_client` (importación diferida exclusiva en `_call_glosador_mcp` y en URLs HTTP de `sync lists`). Probado en `pytest` parcheando `socket.socket` para lanzar `RuntimeError` y validando `"httpx" not in sys.modules`.
+- **Cero PII hacia la nube**: ningún comando bajo `glosador compliance`, `glosador profile` o `glosador doctor` realiza llamadas de red ni carga `httpx` o `glosador_cli.mcp_client` (importación diferida exclusiva en `_call_glosador_mcp` y en URLs HTTP de `sync lists`). Probado en `pytest` parcheando `socket.socket` para lanzar `RuntimeError` y validando `"httpx" not in sys.modules`.
+- **Aislamiento local por perfil (`GLOSADOR_HOME`)**: cada perfil vive en `<GLOSADOR_HOME>/profiles/<name>/` (por defecto `~/.glosador/profiles/<name>/`) con su propio `profile.json` y su cache aislado `watchlists/latest.json`. El modo *zero-config* sigue intacto cuando no hay perfil activo. `profile.json` guarda únicamente preferencias (`stance`, `watchlists_mode`, `rulepack_path`, `mcp_url`) y el **nombre** de variable `api_key_env` (rechazando valores tipo `glosador_sk_*` o *path traversal*), nunca credenciales ni PII.
 - **Patrón Semáforo Opaco (`Art. 38 LFPIORPI`)**: `evaluate_crm_batch` (`crm_audit.py`) separa `public_gate` (`ALLOWED`/`REVIEW`/`BLOCKED` con mensajes genéricos sin términos de listas como `OFAC`, `69-B` o `PDN`) de `compliance_channel` (`codes`, `listas`, `forks`, `fund_refs`).
-- **Redacción de credenciales**: `mcp_client.py` aplica `_REDACT_RE` sobre errores HTTP o de transporte para enmascarar tokens `Bearer` y lee `.env` local (ignorable vía `GLOSADOR_NO_DOTENV=1`). `.env` está excluido en `.gitignore`.
+- **Redacción de credenciales**: `mcp_client.py` aplica `_REDACT_RE` sobre errores HTTP o de transporte para enmascarar tokens `Bearer`, lee la variable declarada por `api_key_env` en entorno o `.env` local (ignorable vía `GLOSADOR_NO_DOTENV=1`). `.env` está excluido en `.gitignore`.
 - **Responsabilidad jurídica**: todo `Dictamen` incluye `hso: true` (`requires_human_signoff`), `rp` y `disclaimer`; la herramienta nunca custodia `e.firma` ni envía avisos al SAT/UIF.
 
 ---
@@ -101,7 +109,7 @@ El bundle activo vive embebido en `src/lex_core/rulepacks/inmobiliario-mx/2026.1
 
 - **Formato**: fuera de TTY, `resolve_format()` selecciona `json-min` (una línea compacta UTF-8 sin ANSI); en TTY selecciona `json` indentado. `--format` inválido retorna JSON `INVALID_INPUT` con exit `3`.
 - **Recorte de contexto**: `--fields` filtra llaves top-level, `--limit` recorta `items[]`, y `--out` guarda el JSON completo en disco emitiendo un recibo corto en `stdout`.
-- **Ayuda y errores de uso**: raíz, los 4 grupos y los 14 subcomandos soportan `-h` y `--help` con ejemplos y códigos de salida. Invocar raíz o grupo sin subcomando imprime su ayuda y sale con `0`. `_GlosadorGroup.main()` intercepta `click_exceptions.UsageError` y fuerza salida `3` para evitar colisión con `ExitCode.ALERT` (`2`).
+- **Ayuda y errores de uso**: raíz, los 5 grupos (`profile`, `compliance`, `sync`, `ley`, `dof`) y los 19 subcomandos soportan `-h` y `--help` con ejemplos y códigos de salida. Invocar raíz o grupo sin subcomando imprime su ayuda y sale con `0`. `_GlosadorGroup.main()` intercepta `click_exceptions.UsageError` y fuerza salida `3` para evitar colisión con `ExitCode.ALERT` (`2`).
 - **Exit codes**: `0` (`OK`), `2` (`ALERT`: `WARN`/`BLOCK`), `3` (`INVALID_INPUT`), `4` (`RULEPACK_STALE`), `5` (`AUTH_ERROR`), `6` (`SOURCE_UNVERIFIABLE`).
 
 ---
@@ -111,7 +119,8 @@ El bundle activo vive embebido en `src/lex_core/rulepacks/inmobiliario-mx/2026.1
 - **Suite de pruebas (`tests/`)**:
   - `test_lex_core.py`: límites exactos de UMA (`8,024.99` vs `8,025.00`), ventana móvil 6M, tope efectivo Art. 32 / V Bis, prorrateo IVA y rulepack vencido.
   - `test_cli_contract.py`: `json-min` sin ANSI, `--fields`, `--out`, `schema` y códigos `0/2/3/4/5`.
-  - `test_cli_help.py`: `-h` y `--help` sin truncamiento en raíz, 4 grupos y 14 subcomandos, invocación vacía (`0`), errores de uso (`3`, nunca `2`), `--format` inválido (`3`) y `--stance` en `check-fiscal`.
+  - `test_cli_help.py`: `-h` y `--help` sin truncamiento en raíz, 5 grupos y 19 subcomandos, invocación vacía (`0`), errores de uso (`3`, nunca `2`), `--format` inválido (`3`) y `--stance` en `check-fiscal`.
+  - `test_profiles_and_doctor.py`: ciclo `profile init/list/show/use`, modo *zero-config*, rechazo de traversal/secretos literales, aislamiento entre despachos en `sync lists` + `check-screen`, herencia/sobreescritura de `stance`, `doctor` (`0`/`4`/`6`) y aislamiento de red/PII.
   - `test_pii_isolation.py`: bloqueo de `socket.socket` y ausencia de `httpx` en `compliance`.
   - `test_mcp_client.py`: Streamable HTTP JSON/SSE con `MockTransport`, redacción de secretos y reducción de tamaño vs. MCP crudo.
   - `test_crm_fixtures.py`: validación de los `10` clientes sintéticos de `crm_clientes_dificiles.json` contra `check_tx` y `check_fiscal`.
@@ -146,3 +155,14 @@ Definido en [pyproject.toml](../pyproject.toml):
   - Servidor HTTP `lex-api` (FastAPI) y generador/validador XML XSD UIF (`Anexos 5-A`, `5-B`, `14`, `15`).
   - Proyecto externo `glosador-listas` en Railway y crons de ingesta real SAT/OFAC/ONU/PDN (documentados en [HANDOFF_GLOSADOR_LISTAS_KYC.md](./HANDOFF_GLOSADOR_LISTAS_KYC.md)).
   - Custodia de `e.firma` o presentación automática de avisos ante SAT/UIF.
+
+---
+
+## 10. Decisión de producto pendiente: infraestructura de cuentas en la nube
+
+La capa local resuelve **perfiles de trabajo aislados** (`profile init/list/show/use`), diagnóstico (`doctor`), postura por defecto y cachés separados por despacho sin guardar credenciales en disco. En cambio, una **infraestructura de usuarios/cuentas real** no puede inferirse solo desde el cliente porque exige decisiones de producto y backend en `Glosador-main` / `glosador.com.mx`:
+
+1. **Modelo de identidad y asientos**: ¿cuenta individual (`GLOSADOR_API_KEY` personal) o cuenta organizacional multiusuario (despacho con *seats*, roles admin/auditor/analista y rotación centralizada de llaves)?
+2. **Flujo de autenticación CLI (`glosador auth login`)**: hoy no existe un endpoint público OAuth Device Authorization Flow (`RFC 8628`) ni revocación de tokens emitidos desde CLI; sin ese contrato del servidor, todo comando remoto sigue dependiendo de llaves creadas desde la WebApp e inyectadas por variable de entorno (`api_key_env`).
+3. **Medición de plan y cuotas por vertical**: definir si la telemetría de uso en `ley`/`dof` se agrega por despacho o por usuario, manteniendo intacta la regla de **cero envío de PII o métricas de expedientes `compliance`** hacia la nube.
+4. **Distribución y firma de Rulepacks**: cuando existan paquetes privados o verticales adicionales, definir firma `Ed25519` / Cloud KMS para verificar origen antes de instalar un Rulepack externo.

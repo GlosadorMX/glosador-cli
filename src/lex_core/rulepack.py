@@ -85,12 +85,15 @@ def load_corpus_entry(ref: str, rp_dir: Path | None = None) -> CorpusEntry:
 
 
 def load_watchlist_bundle(
-    rp_dir: Path | None = None, watchlists_path: Path | None = None
+    rp_dir: Path | None = None,
+    watchlists_path: Path | None = None,
+    *,
+    auto_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Carga listas locales: ruta explicita, 'auto' (~/.glosador/watchlists/latest.json) o demo."""
+    """Carga listas locales: ruta explicita, 'auto' (ruta aislada o ~/.glosador) o demo."""
     if watchlists_path is not None:
         if str(watchlists_path) == "auto":
-            synced = Path.home() / ".glosador" / "watchlists" / "latest.json"
+            synced = auto_path if auto_path is not None else (Path.home() / ".glosador" / "watchlists" / "latest.json")
             if synced.is_file():
                 return json.loads(synced.read_text(encoding="utf-8"))
         else:

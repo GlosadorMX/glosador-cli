@@ -10,12 +10,14 @@ from typing import Any
 
 import httpx
 
+from glosador_cli import __version__
+
 DEFAULT_MCP_URL = "https://mcp.glosador.com.mx/mcp"
 PROTOCOL_VERSION = "2025-06-18"
 _REDACT_RE = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+")
 
 
-def _read_dotenv_key() -> str:
+def _read_dotenv_key(env_var: str = "GLOSADOR_API_KEY") -> str:
     if os.getenv("GLOSADOR_NO_DOTENV") == "1":
         return ""
     env_file = Path.cwd() / ".env"
@@ -26,7 +28,7 @@ def _read_dotenv_key() -> str:
         if not line or line.startswith("#") or "=" not in line:
             continue
         k, v = line.split("=", 1)
-        if k.strip() == "GLOSADOR_API_KEY":
+        if k.strip() == env_var:
             return v.strip().strip('"').strip("'")
     return ""
 
@@ -126,14 +128,16 @@ class GlosadorMcpClient:
         endpoint: str | None = None,
         timeout: float = 20.0,
         transport: httpx.BaseTransport | None = None,
+        *,
+        api_key_env: str = "GLOSADOR_API_KEY",
     ) -> None:
         key = (
             api_key
             if api_key is not None
-            else (os.getenv("GLOSADOR_API_KEY", "").strip() or _read_dotenv_key())
+            else (os.getenv(api_key_env, "").strip() or _read_dotenv_key(api_key_env))
         ).strip()
         if not key:
-            raise AuthError("GLOSADOR_API_KEY no definida en el entorno.")
+            raise AuthError(f"{api_key_env} no definida en el entorno.")
         self.api_key = key
         self.endpoint = (
             endpoint or os.getenv("GLOSADOR_MCP_URL") or DEFAULT_MCP_URL
@@ -190,7 +194,7 @@ class GlosadorMcpClient:
                 "params": {
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {},
-                    "clientInfo": {"name": "glosador-cli", "version": "0.1.0"},
+                    "clientInfo": {"name": "glosador-cli", "version": __version__},
                 },
             }
         )

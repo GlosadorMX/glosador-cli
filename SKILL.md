@@ -5,9 +5,11 @@ description: CLI compacto (v0.2.0) para consultar legislacion mexicana vigente y
 
 # Glosador CLI (`glosador` `0.2.0`)
 
-1. **Descubre antes de adivinar**:
+1. **Descubre y diagnostica antes de adivinar**:
+   - `glosador doctor` → diagnostico 100% offline de CLI, Python, perfil activo, Rulepack (`SHA-256` y vigencia), watchlists y API key (sin imprimir secretos).
    - `glosador --version` (`-V`) → imprime JSON compacto con `version` (`0.2.0`) y `rulepack` activo.
    - `glosador schema` o `glosador schema <cmd>` → lista comandos y esquemas antes de armar un JSON o flags.
+   - `glosador profile init|list|show|use` (y `--profile <nombre>` o `GLOSADOR_HOME`) → aisla postura, formato y `watchlists/latest.json` por despacho sin guardar secretos en disco.
 
 2. **Ahorro de contexto**:
    - Fuera de TTY sale `json-min` en una linea.

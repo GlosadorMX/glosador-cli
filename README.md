@@ -26,14 +26,28 @@ python -m venv .venv
 pip install -e ".[dev]"
 ```
 
-Verifica la instalación ejecutando:
+Verifica la instalación y diagnóstico local ejecutando:
 
 ```bash
+glosador doctor
 glosador --version
 glosador schema
 ```
 
-`glosador --version` (o `-V`) imprime JSON compacto con `"version": "0.2.0"` y el `rulepack` activo.
+`glosador doctor` valida en 100 % offline la versión de Python/CLI, perfil activo (o modo *zero-config*), vigencia e integridad `SHA-256` del Rulepack, estado de watchlists y presencia de API key sin exponer secretos. `glosador --version` (o `-V`) imprime JSON compacto con `"version": "0.2.0"` y el `rulepack` activo.
+
+### Primer uso con perfiles locales aislados (opcional)
+
+Por defecto el CLI funciona en modo *zero-config*. Si operas más de un despacho o entorno, crea perfiles aislados bajo `GLOSADOR_HOME` (default `~/.glosador`):
+
+```bash
+glosador profile init despacho_a --stance conservadora --watchlists-mode auto
+glosador profile show
+glosador profile use despacho_a
+glosador --profile despacho_a compliance check-crm --input examples/crm_clientes_dificiles.json
+```
+
+> **Política de secretos en disco**: `profile.json` solo guarda preferencias y el **nombre** de variable en `--api-key-env` (por ejemplo `GLOSADOR_API_KEY`); rechaza secretos literales (`glosador_sk_*`) y rutas con *traversal*. Cada perfil aísla su propio archivo `watchlists/latest.json` al usar `glosador sync lists`.
 
 ---
 
@@ -42,9 +56,9 @@ glosador schema
 1. **Capa local (`glosador compliance ...`)**: usa paquetes de reglas autocontenidos (`src/lex_core/rulepacks/inmobiliario-mx/2026.12.01/`) con parámetros (`UMA 2026` = `$117.31 MXN`, umbral `8,025 UMA` = `$941,412.75 MXN`), vigencia bitemporal (`[vigencia_inicio, vigencia_fin)`), artículos congelados en `corpus/` con verificación `SHA-256` e índices de listas en `watchlists/`.
 2. **Capa abierta (`glosador ley ...`, `glosador dof ...`, `glosador sync ...`)**: única capa que usa red (`httpx` cargado bajo demanda); `ley` y `dof` requieren `GLOSADOR_API_KEY` (variable de entorno o `.env`).
 3. **Ayuda, formato y recorte de contexto**:
-   - Todo comando y subcomando soporta `-h` y `--help` con descripción, opciones, ejemplos y códigos de salida; invocar `glosador` o un grupo (`compliance`, `sync`, `ley`, `dof`) sin subcomando imprime su ayuda con salida `0`.
+   - Todo comando y subcomando soporta `-h` y `--help` con descripción, opciones, ejemplos y códigos de salida; invocar `glosador` o un grupo (`profile`, `compliance`, `sync`, `ley`, `dof`) sin subcomando imprime su ayuda con salida `0`.
    - Fuera de TTY emite `json-min` en una sola línea sin códigos ANSI; en TTY emite `json` legible.
-   - Banderas transversales: `--format json-min|json`, `--fields k1,k2`, `--limit N`, `--out archivo.json` (guarda el dictamen completo en disco y devuelve recibo compacto en `stdout`), `--rulepack <ruta>` e `--input -` para leer desde `stdin`.
+   - Banderas transversales: `--profile <nombre>` (sobreescribe `GLOSADOR_PROFILE` y perfil activo), `--format json-min|json`, `--fields k1,k2`, `--limit N`, `--out archivo.json` (guarda el dictamen completo en disco y devuelve recibo compacto en `stdout`), `--rulepack <ruta>` e `--input -` para leer desde `stdin`.
 
 Para la arquitectura técnica detallada basada en el código fuente, consulta [`docs/ARQUITECTURA.md`](./docs/ARQUITECTURA.md).
 
@@ -52,12 +66,17 @@ Para la arquitectura técnica detallada basada en el código fuente, consulta [`
 
 ## 3. Comandos disponibles
 
-### Descubrimiento progresivo y versión
+### Descubrimiento progresivo, diagnóstico y perfiles locales
 
 ```bash
+glosador doctor
 glosador --version
 glosador schema
 glosador schema compliance check-tx
+glosador profile init despacho_a --stance conservadora --watchlists-mode auto
+glosador profile list
+glosador profile show
+glosador profile use despacho_a
 ```
 
 ### Vertical local `compliance` (sin red, sin PII)
