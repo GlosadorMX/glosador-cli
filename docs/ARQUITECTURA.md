@@ -1,0 +1,148 @@
+# Arquitectura de `glosador-cli` (`v0.2.0`)
+
+Documento técnico basado estrictamente en el código implementado en `c:\Users\victo\Desktop\Dev\glosador-cli`.
+
+---
+
+## 1. Visión general, capas y flujo de ejecución
+
+`glosador-cli` separa de forma estricta la **puerta de entrada CLI** (`src/glosador_cli`) del **motor determinista de dominio** (`src/lex_core`):
+
+- **`src/lex_core`**: librería pura en Python 3.12 + Pydantic v2 + biblioteca estándar (`decimal`, `difflib`, `hashlib`, `json`, `unicodedata`). **No importa `httpx`, `socket` ni `glosador_cli`**, y puede reutilizarse directamente desde otros adaptadores (REST, MCP o WebApp) sin divergencia lógica.
+- **`src/glosador_cli`**: adaptador delgado Typer (`_GlosadorGroup` sobre `typer.core.TyperGroup`) que gestiona descubrimiento progresivo (`schema`), ayuda (`-h`/`--help`), recorte de contexto (`contract.py`), carga bajo demanda de `mcp_client.py` y códigos de salida estrictos (`ExitCode`).
+
+```mermaid
+flowchart TB
+    IN["Usuario o Agente IA"] --> GRP["_GlosadorGroup (app.py: -h/--help, --version, UsageError -> exit 3)"]
+    GRP -->|"schema [cmd]"| SCH["Descubrimiento progresivo (_command_schemas)"]
+    GRP -->|"compliance ..."| LOCAL["Capa Local 100% offline (0 red, 0 httpx, 0 PII)"]
+    GRP -->|"sync lists"| SYNC["Sincronizacion de snapshots (ruta local o HTTPS)"]
+    GRP -->|"ley | dof"| CLOUD["Capa Nube: mcp_client.py (httpx diferido + GLOSADOR_API_KEY)"]
+
+    LOCAL --> CORE["lex_core (compliance, screening, beneficial_owner, crm_audit, nom247_privacidad)"]
+    CORE --> BUNDLE["Bundle inmutable inmobiliario-mx/2026.12.01/ (params, 21 corpus/*.json, watchlists)"]
+    CORE --> OUT["contract.emit(): json-min no-TTY, --fields, --limit, --out -> ExitCode 0/2/3/4/6"]
+    SYNC -->|"Valida schema_version + SHA-256"| DEST["~/.glosador/watchlists/latest.json"]
+    CLOUD -->|"Streamable HTTP JSON-RPC + SSE"| MCP["https://mcp.glosador.com.mx/mcp"]
+    MCP --> OUT2["Normalizadores compactos -> ExitCode 0/3/5/6"]
+```
+
+---
+
+## 2. Inventario real de comandos y módulos
+
+Raíz (`glosador`), 4 grupos (`compliance`, `sync`, `ley`, `dof`) y 14 subcomandos implementados en [src/glosador_cli/app.py](../src/glosador_cli/app.py):
+
+| Comando CLI | Red / API Key | Función CLI | Motor / Módulo destino |
+| :--- | :--- | :--- | :--- |
+| `glosador` / `-V` / `--version` | No / No | `_root_callback`, `_version_callback` | `glosador_cli.__version__`, `DEFAULT_VERSION` |
+| `glosador schema [cmd...]` | No / No | `cmd_schema` | `_command_schemas()` + `.model_json_schema()` |
+| `glosador compliance check-tx` | No / No | `cmd_check_tx` | `lex_core.compliance.check_tx` (`TxInput`) |
+| `glosador compliance check-fiscal` | No / No | `cmd_check_fiscal` | `lex_core.compliance.check_fiscal` (`FiscalInput`) |
+| `glosador compliance cite` | No / No | `cmd_compliance_cite` | `lex_core.rulepack.list_corpus_refs` / `load_corpus_entry` |
+| `glosador compliance check-screen` | No / No | `cmd_check_screen` | `lex_core.screening.screen_target` / `extract_targets_from_crm` |
+| `glosador compliance check-bc` | No / No | `cmd_check_bc` | `lex_core.beneficial_owner.check_bc` (`BcInput`) |
+| `glosador compliance check-crm` | No / No | `cmd_check_crm` | `lex_core.crm_audit.evaluate_crm_batch` |
+| `glosador compliance check-nom247` | No / No | `cmd_check_nom247` | `lex_core.nom247_privacidad.check_nom247` (`Nom247Input`) |
+| `glosador compliance check-privacidad` | No / No | `cmd_check_privacidad` | `lex_core.nom247_privacidad.check_privacidad` (`PrivacidadInput`) |
+| `glosador compliance rulepack-verify` | No / No | `cmd_rulepack_verify` | `lex_core.rulepack.verify_rulepack_bundle` |
+| `glosador sync lists` | Solo si `--source` es `http(s)://` | `cmd_sync_lists` | Lectura local o `httpx.get` + validación `SHA-256` |
+| `glosador ley buscar` | Sí / Sí | `cmd_ley_buscar` | `mcp_client.GlosadorMcpClient` + `normalize_ley_buscar` |
+| `glosador ley leer` | Sí / Sí | `cmd_ley_leer` | `mcp_client.GlosadorMcpClient` + `normalize_ley_leer` |
+| `glosador dof consultar` | Sí / Sí | `cmd_dof_consultar` | `mcp_client.GlosadorMcpClient` + `normalize_dof_consultar` |
+
+Módulos complementarios:
+- [src/glosador_cli/contract.py](../src/glosador_cli/contract.py): `ExitCode`, `ensure_utf8_stdio`, `resolve_format`, `apply_fields_and_limit`, `emit`, `emit_error`.
+- [src/lex_core/models.py](../src/lex_core/models.py): modelos Pydantic v2 (`Decimal` para montos y participaciones), `Dictamen`, `InterpretiveFork`, `CorpusEntry`, `WatchlistMatch`.
+- [src/glosador_cli/modules/\_\_init\_\_.py](../src/glosador_cli/modules/__init__.py): espacio reservado para módulos futuros (`firm` y plugins).
+
+---
+
+## 3. Motor KYC `lex_core.screening`
+
+Implementado en [src/lex_core/screening.py](../src/lex_core/screening.py) sin dependencias externas ni acceso a red:
+
+1. **Normalización (`normalize_name`, `normalize_rfc`)**: elimina acentos vía NFD, pasa a minúsculas, remueve signos de puntuación y descarta partículas de ruido societario/honoríficos (`_NOISE_TOKENS`: `sa`, `de`, `cv`, `sapi`, `srl`, `ltd`, `llc`, `inc`, `lic`, `don`, `dona`, `baron`, `condesa`, `lord`, etc.).
+2. **Similitud híbrida (`name_similarity`)**: combina `difflib.SequenceMatcher` directo, `SequenceMatcher` sobre tokens ordenados alfabéticamente y cobertura de intersección de tokens (`0.9 * overlap` cuando hay al menos `2` tokens comunes) para detectar iniciales o segundos nombres omitidos sin elevar falsos positivos.
+3. **Resolución en `screen_target`**:
+   - Recolecta candidatos (`_collect_candidates`): titular, `aliases[]` y `entidades_vinculadas[]`.
+   - Evalúa cada entrada de la lista: `rfc_exact` (`1.0`), `name_exact` (`>= 0.999`) o `name_fuzzy` (`>= threshold`, default `0.78`).
+   - Evalúa jurisdicciones del titular y vinculados (`_collect_jurisdictions`) contra `jurisdicciones_riesgo` (`GAFI_REFIPRE`).
+4. **Clasificación y no rechazo automático por homonimia**:
+   - Coincidencia exacta (`rfc_exact` o `name_exact`) en `_BLOCK_LISTS` (`SAT_69B`, `SAT_49_BIS`, `OFAC_SLS`, `ONU_UNSC`, `PDN_S3P`, `PDN_S3S`, `WORLD_BANK`) → `SCREEN_BLOCK_HIT` (`sev="BLOCK"`).
+   - Coincidencia aproximada (`name_fuzzy`), jurisdicción de riesgo o `SAT_69_NO_LOCALIZADO` / `SAT_69B_BIS` → `SCREEN_REVIEW_HIT` (`sev="WARN"`), instruyendo verificación manual de homonimia.
+   - Adaptador CRM (`extract_targets_from_crm`): adapta registros con `estructura_societaria` y `jurisdiccion_constitucion` para auditar lotes completos en `check-screen` y `check-crm`.
+
+---
+
+## 4. Rulepacks autocontenidos, `corpus/` y snapshots de listas
+
+El bundle activo vive embebido en `src/lex_core/rulepacks/inmobiliario-mx/2026.12.01/`:
+
+- `manifest.json`: declara `version` (`"2026.12.01"`), `domain` (`"inmobiliario-mx"`), vigencia bitemporal (`2026-12-01` a `2027-02-01`), `params_file`, `watchlists_file` y `corpus_index` con **21 referencias congeladas**.
+- `params.json`: parámetros verificados (`uma_mxn: "117.31"`, `umbral_aviso_uma: 8025`, `tope_efectivo_inmuebles_uma: 8025`, `ventana_acumulacion_meses: 6`, `tasa_iva_general: "0.16"`, `efectivo_deducibilidad_mxn: "2000.00"`, `efectivo_informativa_mxn: "100000.00"`) y sus `Fundamento` con `corpus_ref`.
+- `corpus/`: subcarpetas por instrumento (`lfpiorpi/`, `cff/`, `lfpc/`, `lfpdppp/`, `liva/`, `lisr/`, `nom_247/`, `dof/`). Cada JSON guarda `{ref, doc, art, dof, url, sha256, txt}`. Al leer (`load_corpus_entry`) o verificar (`verify_rulepack_bundle`), se recalcula `SHA-256` sobre `txt`; cualquier alteración falla con `CORPUS_CORRUPT` (exit `6`).
+- `watchlists/demo_watchlists.json`: índice sintético de prueba (`8` entradas + `3` jurisdicciones) incluido por defecto.
+- **Snapshots externos (`glosador.watchlist_snapshot.v1`)**: `glosador sync lists` valida JSON, `schema_version`, presencia de `entries[]` y `SHA-256` antes de escribir en `~/.glosador/watchlists/latest.json` (o `--dest`). Con `--watchlists auto`, `load_watchlist_bundle` usa `~/.glosador/watchlists/latest.json` si existe, o cae al fixture de demostración.
+- **Vigencia bitemporal (*tempus regit actum*)**: `assert_vigente` exige `vigencia_inicio <= fecha < vigencia_fin`; fuera de rango lanza `RulepackStaleError` y el CLI responde `RULEPACK_STALE` (exit `4`).
+
+---
+
+## 5. Operación offline/local, límites de red y manejo de datos (PII)
+
+- **Cero PII hacia la nube**: ningún comando bajo `glosador compliance` realiza llamadas de red ni carga `httpx` o `glosador_cli.mcp_client` (importación diferida exclusiva en `_call_glosador_mcp` y en URLs HTTP de `sync lists`). Probado en `pytest` parcheando `socket.socket` para lanzar `RuntimeError` y validando `"httpx" not in sys.modules`.
+- **Patrón Semáforo Opaco (`Art. 38 LFPIORPI`)**: `evaluate_crm_batch` (`crm_audit.py`) separa `public_gate` (`ALLOWED`/`REVIEW`/`BLOCKED` con mensajes genéricos sin términos de listas como `OFAC`, `69-B` o `PDN`) de `compliance_channel` (`codes`, `listas`, `forks`, `fund_refs`).
+- **Redacción de credenciales**: `mcp_client.py` aplica `_REDACT_RE` sobre errores HTTP o de transporte para enmascarar tokens `Bearer` y lee `.env` local (ignorable vía `GLOSADOR_NO_DOTENV=1`). `.env` está excluido en `.gitignore`.
+- **Responsabilidad jurídica**: todo `Dictamen` incluye `hso: true` (`requires_human_signoff`), `rp` y `disclaimer`; la herramienta nunca custodia `e.firma` ni envía avisos al SAT/UIF.
+
+---
+
+## 6. Contrato de salida, ayuda y códigos de salida
+
+- **Formato**: fuera de TTY, `resolve_format()` selecciona `json-min` (una línea compacta UTF-8 sin ANSI); en TTY selecciona `json` indentado. `--format` inválido retorna JSON `INVALID_INPUT` con exit `3`.
+- **Recorte de contexto**: `--fields` filtra llaves top-level, `--limit` recorta `items[]`, y `--out` guarda el JSON completo en disco emitiendo un recibo corto en `stdout`.
+- **Ayuda y errores de uso**: raíz, los 4 grupos y los 14 subcomandos soportan `-h` y `--help` con ejemplos y códigos de salida. Invocar raíz o grupo sin subcomando imprime su ayuda y sale con `0`. `_GlosadorGroup.main()` intercepta `click_exceptions.UsageError` y fuerza salida `3` para evitar colisión con `ExitCode.ALERT` (`2`).
+- **Exit codes**: `0` (`OK`), `2` (`ALERT`: `WARN`/`BLOCK`), `3` (`INVALID_INPUT`), `4` (`RULEPACK_STALE`), `5` (`AUTH_ERROR`), `6` (`SOURCE_UNVERIFIABLE`).
+
+---
+
+## 7. Pruebas y fixtures
+
+- **Suite de pruebas (`tests/`)**:
+  - `test_lex_core.py`: límites exactos de UMA (`8,024.99` vs `8,025.00`), ventana móvil 6M, tope efectivo Art. 32 / V Bis, prorrateo IVA y rulepack vencido.
+  - `test_cli_contract.py`: `json-min` sin ANSI, `--fields`, `--out`, `schema` y códigos `0/2/3/4/5`.
+  - `test_cli_help.py`: `-h` y `--help` sin truncamiento en raíz, 4 grupos y 14 subcomandos, invocación vacía (`0`), errores de uso (`3`, nunca `2`), `--format` inválido (`3`) y `--stance` en `check-fiscal`.
+  - `test_pii_isolation.py`: bloqueo de `socket.socket` y ausencia de `httpx` en `compliance`.
+  - `test_mcp_client.py`: Streamable HTTP JSON/SSE con `MockTransport`, redacción de secretos y reducción de tamaño vs. MCP crudo.
+  - `test_crm_fixtures.py`: validación de los `10` clientes sintéticos de `crm_clientes_dificiles.json` contra `check_tx` y `check_fiscal`.
+  - `test_screening_and_bc.py`: `cite` offline/SHA-256, `check-screen` por lote (RFC exacto, OFAC fuzzy, GAFI, control negativo `CLI-10`) y `check-bc` (`CLI-02` empate `25%`).
+  - `test_crm_and_sync.py`: canario `C-07` condo-hotel, `check-crm` sin *tipping-off* y `sync lists` con validación `SHA-256`.
+  - `test_nom247_privacidad_verify.py`: `check-nom247` (`evidence_sha256`), `check-privacidad`, `rulepack-verify` (`0`/`4`/`6` por alteración) y `--version`.
+  - `test_live_glosador.py`: prueba en vivo contra `https://mcp.glosador.com.mx/mcp` (activa cuando `GLOSADOR_API_KEY` existe en entorno o `.env`).
+- **Fixtures (`examples/`)**: `tx_apartado.json`, `tx_fiscal_mixto.json`, `bc_cli02.json`, `nom247_apartado.json`, `privacidad_kyc.json`, `crm_clientes_dificiles.json`.
+
+---
+
+## 8. Empaquetado y distribución
+
+Definido en [pyproject.toml](../pyproject.toml):
+- `name = "glosador-cli"`, `version = "0.2.0"`, `requires-python = ">=3.12"`.
+- Dependencias mínimas: `typer>=0.12`, `pydantic>=2.7`, `httpx>=0.27` (`dev = ["pytest>=8.0"]`).
+- Build backend `hatchling` con `packages = ["src/lex_core", "src/glosador_cli"]`, empaquetando dentro del `.whl` los `21` JSON de `corpus/` y `watchlists/demo_watchlists.json`.
+- Entrypoint de consola: `glosador = "glosador_cli.app:main"`.
+
+---
+
+## 9. Puntos de extensión y componentes excluidos por diseño
+
+- **Puntos de extensión**:
+  - `src/glosador_cli/modules/`: directorio reservado para futuros módulos enchufables.
+  - Nuevos bundles verticales bajo `src/lex_core/rulepacks/<dominio>/<version>/` o pasados vía `--rulepack`.
+  - Cortes externos de listas cargados vía `glosador sync lists` + `--watchlists auto` o ruta explícita.
+  - Importación directa de `lex_core` desde una API HTTP o MCP compartido.
+- **Excluidos por diseño en `v0.2.0`** (conforme al alcance del MVP y al handoff a la sesión de listas):
+  - Módulo `firm` (gestión de despacho legal: `intake`, `draft`, `review`, `bundle`).
+  - Firma criptográfica `Ed25519` / Cloud KMS en la nube y cargador dinámico de plugins de terceros (`manifest.toml`).
+  - Servidor HTTP `lex-api` (FastAPI) y generador/validador XML XSD UIF (`Anexos 5-A`, `5-B`, `14`, `15`).
+  - Proyecto externo `glosador-listas` en Railway y crons de ingesta real SAT/OFAC/ONU/PDN (documentados en [HANDOFF_GLOSADOR_LISTAS_KYC.md](./HANDOFF_GLOSADOR_LISTAS_KYC.md)).
+  - Custodia de `e.firma` o presentación automática de avisos ante SAT/UIF.

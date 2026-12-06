@@ -41,9 +41,12 @@ glosador schema
 
 1. **Capa local (`glosador compliance ...`)**: usa paquetes de reglas autocontenidos (`src/lex_core/rulepacks/inmobiliario-mx/2026.12.01/`) con parámetros (`UMA 2026` = `$117.31 MXN`, umbral `8,025 UMA` = `$941,412.75 MXN`), vigencia bitemporal (`[vigencia_inicio, vigencia_fin)`), artículos congelados en `corpus/` con verificación `SHA-256` e índices de listas en `watchlists/`.
 2. **Capa abierta (`glosador ley ...`, `glosador dof ...`, `glosador sync ...`)**: única capa que usa red (`httpx` cargado bajo demanda); `ley` y `dof` requieren `GLOSADOR_API_KEY` (variable de entorno o `.env`).
-3. **Formato y recorte de contexto**:
+3. **Ayuda, formato y recorte de contexto**:
+   - Todo comando y subcomando soporta `-h` y `--help` con descripción, opciones, ejemplos y códigos de salida; invocar `glosador` o un grupo (`compliance`, `sync`, `ley`, `dof`) sin subcomando imprime su ayuda con salida `0`.
    - Fuera de TTY emite `json-min` en una sola línea sin códigos ANSI; en TTY emite `json` legible.
    - Banderas transversales: `--format json-min|json`, `--fields k1,k2`, `--limit N`, `--out archivo.json` (guarda el dictamen completo en disco y devuelve recibo compacto en `stdout`), `--rulepack <ruta>` e `--input -` para leer desde `stdin`.
+
+Para la arquitectura técnica detallada basada en el código fuente, consulta [`docs/ARQUITECTURA.md`](./docs/ARQUITECTURA.md).
 
 ---
 
@@ -64,10 +67,10 @@ glosador schema compliance check-tx
 | `glosador compliance cite [ref \| --list]` | Lee artículos congelados en `corpus/` del Rulepack y valida su `SHA-256` (`< 5 ms`). | `glosador compliance cite lfpiorpi:32` |
 | `glosador compliance rulepack-verify [--fecha YYYY-MM-DD]` | Verifica vigencia bitemporal (`[vigencia_inicio, vigencia_fin)`) e integridad `SHA-256` de `corpus/`. | `glosador compliance rulepack-verify --fecha 2026-12-05` |
 | `glosador compliance check-tx --input <json>` | Umbral LFPIORPI `8,025 UMA` (`$941,412.75 MXN`), acumulación móvil de `6` meses y tope de efectivo (`Art. 32`). | `glosador compliance check-tx --input examples/tx_apartado.json` |
-| `glosador compliance check-fiscal --input <json>` | Prorrateo de IVA (`casa habitación` exenta vs. `comercial` o `condo-hotel` al `16%`) y umbrales de efectivo LISR (`$2,000.00 MXN` deducibilidad, `$100,000.00 MXN` informativa). | `glosador compliance check-fiscal --input examples/tx_fiscal_mixto.json` |
+| `glosador compliance check-fiscal --input <json>` | Prorrateo de IVA (`casa habitación` exenta vs. `comercial` o `condo-hotel` al `16%` con `--stance conservadora\|literal`) y umbrales de efectivo LISR (`$2,000.00 MXN` deducibilidad, `$100,000.00 MXN` informativa). | `glosador compliance check-fiscal --input examples/tx_fiscal_mixto.json --stance conservadora` |
 | `glosador compliance check-screen --input <json>` | Cruce local exacto (RFC/nombre) y aproximado (*fuzzy*, umbral por defecto `0.78`) contra `SAT_69B`, `SAT_49_BIS`, `SAT_69B_BIS`, `SAT_69`, `OFAC_SLS`, `ONU_UNSC`, `PDN_S3S`, `PDN_S3P`, `WORLD_BANK` y `GAFI_REFIPRE`. Acepta un `ScreenTarget` o un lote CRM. | `glosador compliance check-screen --input examples/crm_clientes_dificiles.json` |
 | `glosador compliance check-bc --input <json>` | Resolución de Beneficiario Controlador en cadenas societarias y fideicomisos (`> 15%` CFF vs. `> 25%` LFPIORPI), con `--stance conservadora\|literal` y emisión de `forks[]`. | `glosador compliance check-bc --input examples/bc_cli02.json --stance conservadora` |
-| `glosador compliance check-crm --input <json>` | Auditoría unificada de lote CRM (PLD + Fiscal + Listas) aplicando **Patrón Semáforo Opaco** (`Art. 38 LFPIORPI`: `public_gate` vs. `compliance_channel`). | `glosador compliance check-crm --input examples/crm_clientes_dificiles.json` |
+| `glosador compliance check-crm --input <json>` | Auditoría unificada de lote CRM (PLD + Fiscal + Listas + `bc_graph`) aplicando **Patrón Semáforo Opaco** (`Art. 38 LFPIORPI`: `public_gate` vs. `compliance_channel`). | `glosador compliance check-crm --input examples/crm_clientes_dificiles.json` |
 | `glosador compliance check-nom247 --input <json>` | Valida requisitos `NOM-247-SE-2021` / `LFPC` (desglose de costos, RPCA en preventa, licencia, carta de derechos, aviso y retracto `5` días) y emite `evidence_sha256` local. | `glosador compliance check-nom247 --input examples/nom247_apartado.json` |
 | `glosador compliance check-privacidad --input <json>` | Valida cumplimiento `LFPDPPP` / `RLFPDPPP` (aviso previo, consentimiento expreso patrimonial, transferencia notarial/autoridad, mecanismo ARCO y revisión humana). | `glosador compliance check-privacidad --input examples/privacidad_kyc.json` |
 
@@ -97,7 +100,7 @@ glosador dof consultar "UMA 2026" --fecha 2026-01-01..2026-12-31
 | :---: | :--- | :--- |
 | `0` | `OK` | Operación o consulta limpia (`ok: true`, `sev: "INFO"`). |
 | `2` | `ALERT` | Alerta preventiva (`sev: "WARN"`) o bloqueo normativo (`sev: "BLOCK"`). Revisar `code`, `fund[]`, `act[]` y `forks[]`. |
-| `3` | `INVALID_INPUT` | JSON malformado, esquema Pydantic inválido, bandera/comando desconocido o archivo inexistente. |
+| `3` | `INVALID_INPUT` | JSON malformado, esquema Pydantic inválido, error de uso de CLI (opción faltante, bandera/comando desconocido) o archivo inexistente. |
 | `4` | `RULEPACK_STALE` | La `fecha` evaluada está fuera de `[vigencia_inicio, vigencia_fin)` del Rulepack (*tempus regit actum*). |
 | `5` | `AUTH_ERROR` | Falta `GLOSADOR_API_KEY`, token rechazado o límite de plan en consulta abierta (`ley`/`dof`). |
 | `6` | `SOURCE_UNVERIFIABLE` | Fuente remota inalcanzable, documento no citable o integridad `SHA-256` rota en `corpus/`. |
@@ -123,7 +126,7 @@ La suite de pruebas locales bloquea sockets de red para garantizar aislamiento t
 pytest
 ```
 
-La prueba de integración en vivo [`tests/test_live_glosador.py`](./tests/test_live_glosador.py) se omite automáticamente si `GLOSADOR_API_KEY` no está definida; para incluirla:
+La prueba de integración en vivo [`tests/test_live_glosador.py`](./tests/test_live_glosador.py) se ejecuta automáticamente si `GLOSADOR_API_KEY` está definida en el entorno o en `.env` local (y se omite si no existe); para definirla en sesión:
 
 ```bash
 # PowerShell
@@ -131,4 +134,4 @@ $env:GLOSADOR_API_KEY="tu_api_key"
 pytest
 ```
 
-Para detalles de diseño sobre Rulepacks v2, canarios interpretativos y la integración externa de listas, consulta [`docs/MAPA_CLI_Y_RULEPACKS.md`](./docs/MAPA_CLI_Y_RULEPACKS.md) y [`docs/HANDOFF_GLOSADOR_LISTAS_KYC.md`](./docs/HANDOFF_GLOSADOR_LISTAS_KYC.md).
+Para detalles de diseño y arquitectura consulta [`docs/ARQUITECTURA.md`](./docs/ARQUITECTURA.md), [`docs/MAPA_CLI_Y_RULEPACKS.md`](./docs/MAPA_CLI_Y_RULEPACKS.md) y [`docs/HANDOFF_GLOSADOR_LISTAS_KYC.md`](./docs/HANDOFF_GLOSADOR_LISTAS_KYC.md).

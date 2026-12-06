@@ -75,7 +75,10 @@ def emit(
     out: Path | None = None,
 ) -> NoReturn:
     """Escribe la salida al stdout o a disco y sale con el ExitCode estricto."""
-    resolved_fmt = resolve_format(fmt)
+    try:
+        resolved_fmt = resolve_format(fmt)
+    except ValueError as exc:
+        emit_error("INVALID_INPUT", str(exc), ExitCode.INVALID_INPUT, fmt=None)
     limited = _apply_limit(payload, limit)
 
     if out is not None:

@@ -10,7 +10,11 @@ from pathlib import Path
 from typing import Any
 
 import typer
+import typer.core
 from pydantic import ValidationError
+
+click = typer.core._click
+click_exceptions = typer._click.exceptions
 
 from glosador_cli import __version__
 from glosador_cli.contract import ExitCode, emit, emit_error, ensure_utf8_stdio
@@ -42,26 +46,124 @@ from lex_core.screening import extract_targets_from_crm, screen_target
 
 ensure_utf8_stdio()
 
-_TYPER_KW = {
+_EXIT_CODES_EPILOG = (
+    "Codigos de salida:\n"
+    "  0  Limpio / OK\n"
+    "  2  Alerta (WARN) o bloqueo normativo (BLOCK)\n"
+    "  3  Entrada invalida, error de uso o bandera/comando desconocido\n"
+    "  4  Rulepack vencido para la fecha evaluada\n"
+    "  5  Error de autenticacion o plan (GLOSADOR_API_KEY)\n"
+    "  6  Fuente no verificable o integridad SHA-256 invalida"
+)
+
+
+def _epilog(examples: list[str]) -> str:
+    joined = "\n".join(f"  {ex}" for ex in examples)
+    return f"\b\nEjemplos:\n{joined}\n\n\b\n{_EXIT_CODES_EPILOG}"
+
+
+class _GlosadorGroup(typer.core.TyperGroup):
+    """Grupo Typer/Click que asigna ExitCode.INVALID_INPUT (3) a errores de uso."""
+
+    def main(
+        self,
+        args: Any = None,
+        prog_name: str | None = None,
+        complete_var: str | None = None,
+        standalone_mode: bool = True,
+        **extra: Any,
+    ) -> Any:
+        if not standalone_mode:
+            return super().main(
+                args=args,
+                prog_name=prog_name,
+                complete_var=complete_var,
+                standalone_mode=False,
+                **extra,
+            )
+        try:
+            rv = super().main(
+                args=args,
+                prog_name=prog_name,
+                complete_var=complete_var,
+                standalone_mode=False,
+                **extra,
+            )
+        except click_exceptions.UsageError as exc:
+            # Evita colision entre el exit 2 nativo de Click y ExitCode.ALERT (2).
+            exc.exit_code = int(ExitCode.INVALID_INPUT)
+            exc.show()
+            sys.exit(exc.exit_code)
+        except click_exceptions.ClickException as exc:
+            exc.show()
+            sys.exit(exc.exit_code)
+        except click_exceptions.Abort:
+            click.echo("Aborted!", file=sys.stderr)
+            sys.exit(1)
+        sys.exit(rv if isinstance(rv, int) else 0)
+
+
+_TYPER_KW: dict[str, Any] = {
+    "cls": _GlosadorGroup,
     "rich_markup_mode": None,
     "pretty_exceptions_enable": False,
     "add_completion": False,
+    "context_settings": {"help_option_names": ["-h", "--help"]},
 }
 
-app = typer.Typer(help="CLI de Glosador para agentes de IA y compliance local.", **_TYPER_KW)
-ley_app = typer.Typer(help="Consulta de leyes vigentes en Glosador.", **_TYPER_KW)
-dof_app = typer.Typer(help="Consulta del Diario Oficial de la Federacion.", **_TYPER_KW)
+app = typer.Typer(
+    help=(
+        "CLI compacto de Glosador para agentes de IA y compliance local.\n\n"
+        "Fuera de TTY emite JSON en una linea (--format json-min) sin codigos ANSI. "
+        "El vertical `compliance` corre 100% en local sin red ni envio de PII."
+    ),
+    epilog=_epilog([
+        "glosador schema",
+        "glosador compliance check-tx --input examples/tx_apartado.json",
+        "glosador compliance check-crm --input examples/crm_clientes_dificiles.json",
+        "glosador ley leer lfpiorpi --art 32 --fraccion I",
+    ]),
+    **_TYPER_KW,
+)
+ley_app = typer.Typer(
+    help="Consulta abierta de leyes vigentes en Glosador (requiere GLOSADOR_API_KEY).",
+    epilog=_epilog([
+        'glosador ley buscar "LFPIORPI" --limit 5',
+        "glosador ley leer lfpiorpi --art 32 --fraccion I",
+    ]),
+    **_TYPER_KW,
+)
+dof_app = typer.Typer(
+    help="Consulta abierta del Diario Oficial de la Federacion (requiere GLOSADOR_API_KEY).",
+    epilog=_epilog([
+        'glosador dof consultar "UMA 2026" --limit 2',
+        "glosador dof consultar --fecha 2026-08-07 --entidad SHCP",
+    ]),
+    **_TYPER_KW,
+)
 compliance_app = typer.Typer(
-    help="Motor local determinista de compliance inmobiliario (sin red ni PII).", **_TYPER_KW
+    help="Motor local determinista de compliance inmobiliario (100% offline, 0 PII).",
+    epilog=_epilog([
+        "glosador compliance rulepack-verify --fecha 2026-12-05",
+        "glosador compliance cite lfpiorpi:32",
+        "glosador compliance check-tx --input examples/tx_apartado.json",
+        "glosador compliance check-crm --input examples/crm_clientes_dificiles.json",
+    ]),
+    **_TYPER_KW,
 )
 sync_app = typer.Typer(
-    help="Sincronizacion local de cortes y listas publicas.", **_TYPER_KW
+    help="Sincronizacion local de cortes de listas publicas con validacion SHA-256.",
+    epilog=_epilog([
+        "glosador sync lists --source corte.json --sha256 <hash>",
+        "glosador sync lists --source https://.../latest.json",
+    ]),
+    **_TYPER_KW,
 )
 
-app.add_typer(ley_app, name="ley")
-app.add_typer(dof_app, name="dof")
-app.add_typer(compliance_app, name="compliance")
-app.add_typer(sync_app, name="sync")
+app.add_typer(ley_app, name="ley", short_help="Consulta abierta de leyes (requiere API key).")
+app.add_typer(dof_app, name="dof", short_help="Consulta abierta del DOF (requiere API key).")
+app.add_typer(compliance_app, name="compliance", short_help="Motor local de compliance (0 red, 0 PII).")
+app.add_typer(sync_app, name="sync", short_help="Sincronizacion de cortes de listas publicas.")
 
 
 @dataclass
@@ -99,19 +201,63 @@ def _version_callback(value: bool) -> None:
         )
 
 
-@app.callback()
+@app.callback(invoke_without_command=True)
 def _root_callback(
     ctx: typer.Context,
     version: bool = typer.Option(
-        False, "--version", "-V", callback=_version_callback, is_eager=True, help="Muestra version JSON."
+        False,
+        "--version",
+        "-V",
+        callback=_version_callback,
+        is_eager=True,
+        help="Muestra version JSON y sale con codigo 0.",
     ),
-    format: str | None = typer.Option(None, "--format", help="json-min o json."),
-    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
-    limit: int | None = typer.Option(None, "--limit", help="Maximo de elementos en listas."),
-    out: Path | None = typer.Option(None, "--out", help="Guarda la salida completa en disco."),
-    rulepack: Path | None = typer.Option(None, "--rulepack", help="Ruta JSON o dir de rulepack local."),
+    format: str | None = typer.Option(
+        None, "--format", help="Formato de salida: json-min o json (default json-min no-TTY)."
+    ),
+    fields: str | None = typer.Option(
+        None, "--fields", help="Llaves top-level separadas por coma para recortar salida."
+    ),
+    limit: int | None = typer.Option(
+        None, "--limit", help="Maximo de elementos en listas (items[])."
+    ),
+    out: Path | None = typer.Option(
+        None, "--out", help="Guarda la salida completa en disco y emite recibo corto."
+    ),
+    rulepack: Path | None = typer.Option(
+        None, "--rulepack", help="Ruta JSON o directorio de Rulepack local."
+    ),
 ) -> None:
     ctx.obj = _GlobalOpts(fmt=format, fields=fields, limit=limit, out=out, rulepack=rulepack)
+    if ctx.invoked_subcommand is None:
+        click.echo(ctx.get_help(), nl=False)
+        raise typer.Exit(code=int(ExitCode.OK))
+
+
+def _group_help_if_empty(ctx: typer.Context) -> None:
+    if ctx.invoked_subcommand is None:
+        click.echo(ctx.get_help(), nl=False)
+        raise typer.Exit(code=int(ExitCode.OK))
+
+
+@compliance_app.callback(invoke_without_command=True)
+def _compliance_callback(ctx: typer.Context) -> None:
+    _group_help_if_empty(ctx)
+
+
+@sync_app.callback(invoke_without_command=True)
+def _sync_callback(ctx: typer.Context) -> None:
+    _group_help_if_empty(ctx)
+
+
+@ley_app.callback(invoke_without_command=True)
+def _ley_callback(ctx: typer.Context) -> None:
+    _group_help_if_empty(ctx)
+
+
+@dof_app.callback(invoke_without_command=True)
+def _dof_callback(ctx: typer.Context) -> None:
+    _group_help_if_empty(ctx)
 
 
 def _read_json_input(path_arg: str, *, fmt: str | None) -> dict[str, Any]:
@@ -145,13 +291,14 @@ def _load_rp_or_exit(rp_path: Path | None, *, fmt: str | None):
 def _run_compliance(
     *,
     input_path: str,
-    model_cls: type[TxInput] | type[FiscalInput],
+    model_cls: type[TxInput] | type[FiscalInput] | type[Nom247Input] | type[PrivacidadInput],
     evaluator: Any,
     opts: _GlobalOpts,
     fmt: str | None,
     fields: str | None,
     out: Path | None,
     rulepack_path: Path | None,
+    overrides: dict[str, Any] | None = None,
 ) -> None:
     resolved_fmt = _pick(fmt, opts.fmt)
     resolved_fields = _pick(fields, opts.fields)
@@ -159,6 +306,8 @@ def _run_compliance(
     resolved_rp = _pick(rulepack_path, opts.rulepack)
 
     raw_data = _read_json_input(input_path, fmt=resolved_fmt)
+    if overrides:
+        raw_data.update({k: v for k, v in overrides.items() if v is not None})
     try:
         parsed = model_cls.model_validate(raw_data)
     except ValidationError as exc:
@@ -187,16 +336,23 @@ def _run_compliance(
     emit(payload, exit_code=code, fmt=resolved_fmt, fields=resolved_fields, out=resolved_out)
 
 
-@compliance_app.command("check-tx")
+@compliance_app.command(
+    "check-tx",
+    short_help="Umbral 8,025 UMA, ventana 6M y efectivo LFPIORPI.",
+    epilog=_epilog([
+        "glosador compliance check-tx --input examples/tx_apartado.json",
+        "glosador compliance check-tx --input examples/tx_apartado.json --fields ok,code,sev,fund",
+    ]),
+)
 def cmd_check_tx(
     ctx: typer.Context,
-    input: str = typer.Option(..., "--input", help="Archivo JSON de operacion o '-' para stdin."),
+    input: str = typer.Option(..., "--input", help="Archivo JSON TxInput o '-' para leer stdin."),
     rulepack: Path | None = typer.Option(None, "--rulepack", help="Rulepack JSON o dir alternativo."),
-    format: str | None = typer.Option(None, "--format", help="json-min o json."),
-    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
     out: Path | None = typer.Option(None, "--out", help="Guarda el dictamen completo en disco."),
 ) -> None:
-    """Evalua operacion/apartado inmobiliario (umbral UMA, 6M y efectivo) en local."""
+    """Evalua operacion/apartado inmobiliario en local (umbral 8,025 UMA, 6M y Art. 32)."""
     _run_compliance(
         input_path=input,
         model_cls=TxInput,
@@ -209,16 +365,26 @@ def cmd_check_tx(
     )
 
 
-@compliance_app.command("check-fiscal")
+@compliance_app.command(
+    "check-fiscal",
+    short_help="Prorrateo IVA, canario C-07 y efectivo LISR.",
+    epilog=_epilog([
+        "glosador compliance check-fiscal --input examples/tx_fiscal_mixto.json",
+        "glosador compliance check-fiscal --input op.json --stance literal",
+    ]),
+)
 def cmd_check_fiscal(
     ctx: typer.Context,
-    input: str = typer.Option(..., "--input", help="Archivo JSON fiscal o '-' para stdin."),
+    input: str = typer.Option(..., "--input", help="Archivo JSON FiscalInput o '-' para stdin."),
+    stance: PolicyStance | None = typer.Option(
+        None, "--stance", help="Postura interpretativa: conservadora o literal (canario C-07)."
+    ),
     rulepack: Path | None = typer.Option(None, "--rulepack", help="Rulepack JSON o dir alternativo."),
-    format: str | None = typer.Option(None, "--format", help="json-min o json."),
-    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
     out: Path | None = typer.Option(None, "--out", help="Guarda el dictamen completo en disco."),
 ) -> None:
-    """Evalua prorrateo de IVA casa habitacion vs comercial y escalones de efectivo LISR."""
+    """Evalua prorrateo de IVA (casa habitacion vs comercial/condo-hotel) y efectivo LISR."""
     _run_compliance(
         input_path=input,
         model_cls=FiscalInput,
@@ -228,20 +394,28 @@ def cmd_check_fiscal(
         fields=fields,
         out=out,
         rulepack_path=rulepack,
+        overrides={"stance": stance} if stance is not None else None,
     )
 
 
-@compliance_app.command("cite")
+@compliance_app.command(
+    "cite",
+    short_help="Lee offline articulos congelados en corpus/.",
+    epilog=_epilog([
+        "glosador compliance cite --list",
+        "glosador compliance cite lfpiorpi:32 --fields doc,art,dof,sha256",
+    ]),
+)
 def cmd_compliance_cite(
     ctx: typer.Context,
     ref: str | None = typer.Argument(None, help="Referencia congelada (ej. lfpiorpi:32, cff:49_Bis)."),
     list_all: bool = typer.Option(False, "--list", help="Lista referencias congeladas en el Rulepack."),
     rulepack: Path | None = typer.Option(None, "--rulepack", help="Directorio del Rulepack."),
-    format: str | None = typer.Option(None, "--format", help="json-min o json."),
-    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
     out: Path | None = typer.Option(None, "--out", help="Guarda el texto citado en disco."),
 ) -> None:
-    """Lee offline articulos congelados dentro del corpus/ del Rulepack (0 red)."""
+    """Lee offline articulos congelados en corpus/ y valida su SHA-256 (0 red)."""
     o = _opts(ctx)
     resolved_fmt = _pick(format, o.fmt)
     resolved_fields = _pick(fields, o.fields)
@@ -275,20 +449,29 @@ def cmd_compliance_cite(
     )
 
 
-@compliance_app.command("check-screen")
+@compliance_app.command(
+    "check-screen",
+    short_help="Cruce local SAT, OFAC, PDN y Banco Mundial.",
+    epilog=_epilog([
+        "glosador compliance check-screen --input examples/crm_clientes_dificiles.json",
+        "glosador compliance check-screen --input target.json --watchlists auto --threshold 0.80",
+    ]),
+)
 def cmd_check_screen(
     ctx: typer.Context,
-    input: str = typer.Option(..., "--input", help="JSON de objetivo o lote CRM ('clientes') o '-'."),
-    watchlists: Path | None = typer.Option(None, "--watchlists", help="Indice JSON de listas locales."),
-    threshold: float = typer.Option(0.78, "--threshold", help="Umbral fuzzy de similitud (0.0-1.0)."),
+    input: str = typer.Option(..., "--input", help="JSON ScreenTarget o lote CRM ('clientes') o '-'."),
+    watchlists: Path | None = typer.Option(
+        None, "--watchlists", help="Ruta JSON de listas locales o 'auto' para ~/.glosador/watchlists/latest.json."
+    ),
+    threshold: float = typer.Option(0.78, "--threshold", help="Umbral fuzzy de similitud (0.0 a 1.0)."),
     fecha: str | None = typer.Option(None, "--fecha", help="Fecha de evaluacion YYYY-MM-DD."),
     rulepack: Path | None = typer.Option(None, "--rulepack", help="Rulepack local."),
     limit: int | None = typer.Option(None, "--limit", help="Maximo de clientes en respuesta lote."),
-    format: str | None = typer.Option(None, "--format", help="json-min o json."),
-    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
     out: Path | None = typer.Option(None, "--out", help="Guarda resultado completo en disco."),
 ) -> None:
-    """Cruza prospectos o CRM completo contra listas SAT/OFAC/PDN en local (0 PII a la nube)."""
+    """Cruza prospectos o CRM completo contra listas locales (exacto + aproximado, 0 PII)."""
     o = _opts(ctx)
     resolved_fmt = _pick(format, o.fmt)
     resolved_fields = _pick(fields, o.fields)
@@ -381,14 +564,21 @@ def cmd_check_screen(
     )
 
 
-@compliance_app.command("check-bc")
+@compliance_app.command(
+    "check-bc",
+    short_help="Beneficiario Controlador (>15% CFF vs >25% PLD).",
+    epilog=_epilog([
+        "glosador compliance check-bc --input examples/bc_cli02.json",
+        "glosador compliance check-bc --input examples/bc_cli02.json --stance literal",
+    ]),
+)
 def cmd_check_bc(
     ctx: typer.Context,
     input: str = typer.Option(..., "--input", help="JSON BcInput de grafo societario o '-'."),
     stance: PolicyStance | None = typer.Option(None, "--stance", help="Postura: conservadora o literal."),
     rulepack: Path | None = typer.Option(None, "--rulepack", help="Rulepack local."),
-    format: str | None = typer.Option(None, "--format", help="json-min o json."),
-    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
     out: Path | None = typer.Option(None, "--out", help="Guarda dictamen completo en disco."),
 ) -> None:
     """Resuelve Beneficiario Controlador en cadenas/fideicomisos (LFPIORPI vs CFF)."""
@@ -430,20 +620,29 @@ def cmd_check_bc(
     )
 
 
-@compliance_app.command("check-crm")
+@compliance_app.command(
+    "check-crm",
+    short_help="Auditoria integral de lote CRM con Semaforo Opaco.",
+    epilog=_epilog([
+        "glosador compliance check-crm --input examples/crm_clientes_dificiles.json",
+        "glosador compliance check-crm --input examples/crm_clientes_dificiles.json --fields ok,total,blocked,warnings,clean",
+    ]),
+)
 def cmd_check_crm(
     ctx: typer.Context,
     input: str = typer.Option(..., "--input", help="JSON CRM con arreglo 'clientes' o '-'."),
     stance: PolicyStance = typer.Option("conservadora", "--stance", help="Postura: conservadora o literal."),
-    watchlists: Path | None = typer.Option(None, "--watchlists", help="Indice JSON de listas locales."),
-    threshold: float = typer.Option(0.78, "--threshold", help="Umbral fuzzy de similitud (0.0-1.0)."),
+    watchlists: Path | None = typer.Option(
+        None, "--watchlists", help="Indice JSON de listas locales o 'auto'."
+    ),
+    threshold: float = typer.Option(0.78, "--threshold", help="Umbral fuzzy de similitud (0.0 a 1.0)."),
     rulepack: Path | None = typer.Option(None, "--rulepack", help="Rulepack local."),
     limit: int | None = typer.Option(None, "--limit", help="Maximo de clientes devueltos."),
-    format: str | None = typer.Option(None, "--format", help="json-min o json."),
-    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
     out: Path | None = typer.Option(None, "--out", help="Guarda auditoria completa en disco."),
 ) -> None:
-    """Audita un lote CRM completo (PLD + Fiscal + Listas) en local con Semaforo Opaco."""
+    """Audita un lote CRM completo (PLD + Fiscal + Listas + BC) con Semaforo Opaco (Art. 38)."""
     o = _opts(ctx)
     resolved_fmt = _pick(format, o.fmt)
     resolved_fields = _pick(fields, o.fields)
@@ -479,22 +678,28 @@ def cmd_check_crm(
     )
 
 
-@compliance_app.command("check-nom247")
+@compliance_app.command(
+    "check-nom247",
+    short_help="Requisitos NOM-247/LFPC y evidence_sha256 local.",
+    epilog=_epilog([
+        "glosador compliance check-nom247 --input examples/nom247_apartado.json",
+        "glosador compliance check-nom247 --input examples/nom247_apartado.json --fields ok,code,sev,calc",
+    ]),
+)
 def cmd_check_nom247(
     ctx: typer.Context,
     input: str = typer.Option(..., "--input", help="JSON Nom247Input de publicacion/apartado o '-'."),
     rulepack: Path | None = typer.Option(None, "--rulepack", help="Rulepack local."),
-    format: str | None = typer.Option(None, "--format", help="json-min o json."),
-    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
     out: Path | None = typer.Option(None, "--out", help="Guarda dictamen completo en disco."),
 ) -> None:
     """Valida requisitos NOM-247-SE-2021/LFPC y genera evidence_sha256 local."""
-    o = _opts(ctx)
     _run_compliance(
         input_path=input,
         model_cls=Nom247Input,
         evaluator=check_nom247,
-        opts=o,
+        opts=_opts(ctx),
         fmt=format,
         fields=fields,
         out=out,
@@ -502,22 +707,28 @@ def cmd_check_nom247(
     )
 
 
-@compliance_app.command("check-privacidad")
+@compliance_app.command(
+    "check-privacidad",
+    short_help="Cumplimiento LFPDPPP (aviso, consentimiento y ARCO).",
+    epilog=_epilog([
+        "glosador compliance check-privacidad --input examples/privacidad_kyc.json",
+        "glosador compliance check-privacidad --input examples/privacidad_kyc.json --fields ok,code,sev,fund",
+    ]),
+)
 def cmd_check_privacidad(
     ctx: typer.Context,
     input: str = typer.Option(..., "--input", help="JSON PrivacidadInput o '-'."),
     rulepack: Path | None = typer.Option(None, "--rulepack", help="Rulepack local."),
-    format: str | None = typer.Option(None, "--format", help="json-min o json."),
-    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
     out: Path | None = typer.Option(None, "--out", help="Guarda dictamen completo en disco."),
 ) -> None:
     """Valida cumplimiento LFPDPPP / RLFPDPPP (aviso, consentimiento expreso y ARCO)."""
-    o = _opts(ctx)
     _run_compliance(
         input_path=input,
         model_cls=PrivacidadInput,
         evaluator=check_privacidad,
-        opts=o,
+        opts=_opts(ctx),
         fmt=format,
         fields=fields,
         out=out,
@@ -525,13 +736,20 @@ def cmd_check_privacidad(
     )
 
 
-@compliance_app.command("rulepack-verify")
+@compliance_app.command(
+    "rulepack-verify",
+    short_help="Verifica vigencia bitemporal y SHA-256 de corpus/.",
+    epilog=_epilog([
+        "glosador compliance rulepack-verify --fecha 2026-12-05",
+        "glosador compliance rulepack-verify --rulepack ./mi-rulepack",
+    ]),
+)
 def cmd_rulepack_verify(
     ctx: typer.Context,
-    fecha: str | None = typer.Option(None, "--fecha", help="Fecha YYYY-MM-DD para validar vigencia."),
+    fecha: str | None = typer.Option(None, "--fecha", help="Fecha YYYY-MM-DD (default hoy)."),
     rulepack: Path | None = typer.Option(None, "--rulepack", help="Directorio del Rulepack."),
-    format: str | None = typer.Option(None, "--format", help="json-min o json."),
-    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
     out: Path | None = typer.Option(None, "--out", help="Guarda reporte de integridad en disco."),
 ) -> None:
     """Verifica vigencia bitemporal y SHA-256 de todos los archivos del corpus/."""
@@ -558,14 +776,23 @@ def cmd_rulepack_verify(
     emit(report, exit_code=ExitCode.OK, fmt=resolved_fmt, fields=resolved_fields, out=resolved_out)
 
 
-@sync_app.command("lists")
+@sync_app.command(
+    "lists",
+    short_help="Descarga/copia corte de listas validando SHA-256.",
+    epilog=_epilog([
+        "glosador sync lists --source corte.json --sha256 <hash>",
+        "glosador sync lists --source https://.../latest.json --dest ~/.glosador/watchlists/latest.json",
+    ]),
+)
 def cmd_sync_lists(
     ctx: typer.Context,
-    source: str = typer.Option(..., "--source", help="Ruta JSON local o URL HTTPS de snapshot."),
-    dest: Path | None = typer.Option(None, "--dest", help="Destino local (default ~/.glosador/watchlists/latest.json)."),
+    source: str = typer.Option(..., "--source", help="Ruta JSON local o URL HTTP/HTTPS de snapshot."),
+    dest: Path | None = typer.Option(
+        None, "--dest", help="Destino local (default ~/.glosador/watchlists/latest.json)."
+    ),
     sha256: str = typer.Option("", "--sha256", help="SHA-256 esperado para verificar integridad."),
-    format: str | None = typer.Option(None, "--format", help="json-min o json."),
-    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
     out: Path | None = typer.Option(None, "--out", help="Guarda recibo en disco."),
 ) -> None:
     """Descarga o copia un corte inmutable de listas validando JSON y SHA-256."""
@@ -643,20 +870,27 @@ def _call_glosador_mcp(tool: str, args: dict[str, Any], normalizer: Any, fmt: st
         emit_error("SOURCE_UNVERIFIABLE", str(exc), ExitCode.SOURCE_UNVERIFIABLE, fmt=fmt)
 
 
-@ley_app.command("buscar")
+@ley_app.command(
+    "buscar",
+    short_help="Busca leyes, reglamentos y NOM en Glosador.",
+    epilog=_epilog([
+        'glosador ley buscar "LFPIORPI" --limit 2',
+        'glosador ley buscar "desarrollo urbano" --jurisdiccion Estatal --entidad Jalisco',
+    ]),
+)
 def cmd_ley_buscar(
     ctx: typer.Context,
     query: str = typer.Argument(..., help="Sigla, nombre de ley o concepto juridico."),
-    doc: str = typer.Option("", "--doc", help="Acota la busqueda a un documento."),
-    materia: str = typer.Option("", "--materia", help="Materia tematica."),
+    doc: str = typer.Option("", "--doc", help="Acota la busqueda a un documento especifico."),
+    materia: str = typer.Option("", "--materia", help="Materia tematica (ej. fiscal, laboral)."),
     jurisdiccion: str = typer.Option("", "--jurisdiccion", help="Federal o Estatal."),
     entidad: str = typer.Option("", "--entidad", help="Entidad federativa si aplica."),
-    limit: int | None = typer.Option(None, "--limit", help="Maximo de resultados (default 5)."),
-    format: str | None = typer.Option(None, "--format", help="json-min o json."),
-    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
-    out: Path | None = typer.Option(None, "--out", help="Guarda resultado en disco."),
+    limit: int | None = typer.Option(None, "--limit", help="Maximo de resultados (default 5, max 15)."),
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda resultado completo en disco."),
 ) -> None:
-    """Busca instrumentos legislativos en Glosador."""
+    """Busca instrumentos legislativos en el corpus vivo de Glosador."""
     from glosador_cli.mcp_client import normalize_ley_buscar
 
     o = _opts(ctx)
@@ -685,19 +919,26 @@ def cmd_ley_buscar(
     )
 
 
-@ley_app.command("leer")
+@ley_app.command(
+    "leer",
+    short_help="Lee un articulo citable exacto en Glosador.",
+    epilog=_epilog([
+        "glosador ley leer lfpiorpi --art 32 --fraccion I",
+        "glosador ley leer cff --art 69-B --fields doc,art,dof,url",
+    ]),
+)
 def cmd_ley_leer(
     ctx: typer.Context,
-    doc_id: str = typer.Argument(..., help="Identificador del instrumento (ej. lfpiorpi)."),
-    art: str = typer.Option(..., "--art", help="Articulo o transitorio a leer."),
-    fraccion: str = typer.Option("", "--fraccion", help="Fraccion opcional."),
-    inciso: str = typer.Option("", "--inciso", help="Inciso opcional."),
-    apartado: str = typer.Option("", "--apartado", help="Apartado opcional."),
-    format: str | None = typer.Option(None, "--format", help="json-min o json."),
-    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
-    out: Path | None = typer.Option(None, "--out", help="Guarda resultado en disco."),
+    doc_id: str = typer.Argument(..., help="Identificador del instrumento (ej. lfpiorpi, cff)."),
+    art: str = typer.Option(..., "--art", help="Articulo o transitorio a leer (requerido)."),
+    fraccion: str = typer.Option("", "--fraccion", help="Fraccion opcional (ej. I, V Bis)."),
+    inciso: str = typer.Option("", "--inciso", help="Inciso opcional (ej. a)."),
+    apartado: str = typer.Option("", "--apartado", help="Apartado opcional (ej. A)."),
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda resultado completo en disco."),
 ) -> None:
-    """Lee un articulo citable exacto en Glosador (escape hatch fuera de corpus/)."""
+    """Lee un articulo citable exacto en Glosador (consulta abierta fuera de corpus/)."""
     from glosador_cli.mcp_client import normalize_ley_leer
 
     o = _opts(ctx)
@@ -723,19 +964,27 @@ def cmd_ley_leer(
     )
 
 
-@dof_app.command("consultar")
+@dof_app.command(
+    "consultar",
+    short_help="Consulta publicaciones en el Diario Oficial.",
+    epilog=_epilog([
+        'glosador dof consultar "UMA 2026" --limit 2',
+        "glosador dof consultar --fecha 2026-08-07 --entidad SHCP",
+        "glosador dof consultar --pub-id gJ2kbEkqt5vBvmBiebg --completo",
+    ]),
+)
 def cmd_dof_consultar(
     ctx: typer.Context,
-    query: str = typer.Argument("", help="Texto o instrumento a buscar en el DOF."),
-    fecha: str = typer.Option("", "--fecha", help="YYYY, YYYY-MM, YYYY-MM-DD o A..B."),
-    tipo: str = typer.Option("", "--tipo", help="Tipo de publicacion."),
-    entidad: str = typer.Option("", "--entidad", help="Dependencia o entidad emisora."),
-    pub_id: str = typer.Option("", "--pub-id", help="ID de publicacion DOF."),
+    query: str = typer.Argument("", help="Texto o instrumento a buscar (o usa --fecha/--pub-id)."),
+    fecha: str = typer.Option("", "--fecha", help="Fecha: YYYY, YYYY-MM, YYYY-MM-DD o A..B."),
+    tipo: str = typer.Option("", "--tipo", help="Tipo de publicacion (Decreto, Acuerdo, etc.)."),
+    entidad: str = typer.Option("", "--entidad", help="Dependencia o entidad emisora (ej. SHCP)."),
+    pub_id: str = typer.Option("", "--pub-id", help="ID de publicacion DOF exacta."),
     completo: bool = typer.Option(False, "--completo", help="Solicita contenido integro."),
-    limit: int | None = typer.Option(None, "--limit", help="Maximo de resultados (default 5)."),
-    format: str | None = typer.Option(None, "--format", help="json-min o json."),
-    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
-    out: Path | None = typer.Option(None, "--out", help="Guarda resultado en disco."),
+    limit: int | None = typer.Option(None, "--limit", help="Maximo de resultados (default 5, max 15)."),
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda resultado completo en disco."),
 ) -> None:
     """Consulta publicaciones en el Diario Oficial de la Federacion."""
     from glosador_cli.mcp_client import normalize_dof_consultar
@@ -965,13 +1214,21 @@ def _command_schemas() -> dict[str, dict[str, Any]]:
     }
 
 
-@app.command("schema")
+@app.command(
+    "schema",
+    short_help="Imprime el JSON Schema de un comando (progresivo).",
+    epilog=_epilog([
+        "glosador schema",
+        "glosador schema compliance check-tx",
+        "glosador schema compliance check-nom247 --format json",
+    ]),
+)
 def cmd_schema(
     ctx: typer.Context,
     cmd: list[str] = typer.Argument(None, help="Comando a inspeccionar (ej. compliance check-tx)."),
-    format: str | None = typer.Option(None, "--format", help="json-min o json."),
-    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
-    out: Path | None = typer.Option(None, "--out", help="Guarda esquema en disco."),
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda esquema completo en disco."),
 ) -> None:
     """Devuelve solo el JSON Schema del comando solicitado (descubrimiento progresivo)."""
     o = _opts(ctx)
