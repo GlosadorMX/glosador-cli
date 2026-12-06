@@ -1,0 +1,49 @@
+"""Prueba en vivo contra https://mcp.glosador.com.mx (requiere GLOSADOR_API_KEY)."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from glosador_cli.mcp_client import GlosadorMcpClient
+
+ROOT = Path(__file__).resolve().parents[1]
+
+pytestmark = pytest.mark.skipif(
+    not os.getenv("GLOSADOR_API_KEY"),
+    reason="GLOSADOR_API_KEY no definida en el entorno",
+)
+
+
+def _run_live(args: list[str]) -> str:
+    res = subprocess.run(
+        [sys.executable, "-m", "glosador_cli.app", *args],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    return res.stdout.strip()
+
+
+def test_live_ley_and_dof_vs_mcp() -> None:
+    cli_buscar = _run_live(["ley", "buscar", "LFPIORPI", "--limit", "1"])
+    cli_leer = _run_live(["ley", "leer", "lfpiorpi", "--art", "32"])
+    cli_dof = _run_live(["dof", "consultar", "UMA 2026", "--limit", "2"])
+
+    assert json.loads(cli_buscar)["items"][0]["doc"] == "lfpiorpi"
+    assert json.loads(cli_leer)["citable"] is True
+    assert json.loads(cli_dof)["ok"] is True
+
+    with GlosadorMcpClient() as client:
+        raw_buscar = json.dumps(client.call_tool("ley_buscar", {"query": "LFPIORPI"}), ensure_ascii=False)
+        raw_leer = json.dumps(client.call_tool("ley_leer", {"documento": "lfpiorpi", "articulo": "32"}), ensure_ascii=False)
+
+    assert len(cli_buscar) < len(raw_buscar)
+    assert len(cli_leer) < len(raw_leer)

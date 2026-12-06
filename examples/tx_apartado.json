@@ -1,0 +1,13 @@
+{
+  "fecha": "2026-12-05",
+  "monto_mxn": 450000.00,
+  "medio_pago": "transferencia",
+  "tipo_actividad": "compraventa_desarrollo",
+  "historial": [
+    {
+      "fecha": "2026-09-10",
+      "monto_mxn": 500000.00,
+      "medio_pago": "transferencia"
+    }
+  ]
+}

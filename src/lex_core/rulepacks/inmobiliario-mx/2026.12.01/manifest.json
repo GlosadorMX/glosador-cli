@@ -1,0 +1,25 @@
+{
+  "version": "2026.12.01",
+  "domain": "inmobiliario-mx",
+  "vigencia_inicio": "2026-12-01",
+  "vigencia_fin": "2027-02-01",
+  "params_file": "params.json",
+  "watchlists_file": "watchlists/demo_watchlists.json",
+  "corpus_index": {
+    "lfpiorpi:3": "corpus/lfpiorpi/3.json",
+    "lfpiorpi:17_V": "corpus/lfpiorpi/17_V.json",
+    "lfpiorpi:18": "corpus/lfpiorpi/18.json",
+    "lfpiorpi:32": "corpus/lfpiorpi/32.json",
+    "lfpiorpi:38": "corpus/lfpiorpi/38.json",
+    "cff:32-B_Quater": "corpus/cff/32-B_Quater.json",
+    "cff:49_Bis": "corpus/cff/49_Bis.json",
+    "cff:69": "corpus/cff/69.json",
+    "cff:69-B": "corpus/cff/69-B.json",
+    "cff:69-B_Bis": "corpus/cff/69-B_Bis.json",
+    "liva:9_II": "corpus/liva/9_II.json",
+    "lisr:27_III": "corpus/lisr/27_III.json",
+    "lisr:76_XV": "corpus/lisr/76_XV.json",
+    "dof:gJ2kbEkqt5vBvmBiebg": "corpus/dof/gJ2kbEkqt5vBvmBiebg.json",
+    "dof:gYRqloDzM8TRLYf-GdQ": "corpus/dof/gYRqloDzM8TRLYf-GdQ.json"
+  }
+}

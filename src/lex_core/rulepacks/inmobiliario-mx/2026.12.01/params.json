@@ -1,0 +1,27 @@
+{
+  "version": "2026.12.01",
+  "vigencia_inicio": "2026-12-01",
+  "vigencia_fin": "2027-02-01",
+  "uma_mxn": "117.31",
+  "uma_fund": {"doc": "dof", "art": "UMA 2026 (gJ2kbEkqt5vBvmBiebg)", "dof": "09-01-2026", "corpus_ref": "dof:gJ2kbEkqt5vBvmBiebg"},
+  "pld": {
+    "umbral_aviso_uma": 8025,
+    "ventana_acumulacion_meses": 6,
+    "tope_efectivo_inmuebles_uma": 8025,
+    "fund_aviso_v": {"doc": "lfpiorpi", "art": "17 fracc. V", "dof": "16-07-2025", "corpus_ref": "lfpiorpi:17_V"},
+    "fund_aviso_v_bis": {"doc": "lfpiorpi", "art": "17 fracc. V Bis", "dof": "16-07-2025", "corpus_ref": "lfpiorpi:17_V"},
+    "fund_acumulacion": {"doc": "lfpiorpi", "art": "17 penultimo parrafo", "dof": "16-07-2025", "corpus_ref": "lfpiorpi:17_V"},
+    "fund_efectivo": {"doc": "lfpiorpi", "art": "32 fracc. I", "dof": "16-07-2025", "corpus_ref": "lfpiorpi:32"}
+  },
+  "fiscal": {
+    "tasa_iva_general": "0.16",
+    "efectivo_deducibilidad_mxn": "2000.00",
+    "efectivo_informativa_mxn": "100000.00",
+    "fund_iva_general": {"doc": "liva", "art": "1", "dof": "12-11-2021"},
+    "fund_iva_suelo_exento": {"doc": "liva", "art": "9 fracc. I", "dof": "12-11-2021"},
+    "fund_iva_casa_habitacion": {"doc": "liva", "art": "9 fracc. II", "dof": "12-11-2021", "corpus_ref": "liva:9_II"},
+    "fund_efectivo_2k": {"doc": "lisr", "art": "27 fracc. III", "dof": "01-04-2024", "corpus_ref": "lisr:27_III"},
+    "fund_efectivo_100k": {"doc": "lisr", "art": "76 fracc. XV", "dof": "01-04-2024", "corpus_ref": "lisr:76_XV"}
+  },
+  "disclaimer": "Herramienta auxiliar determinista; no constituye asesoria legal ni sustituye la revision profesional ni la presentacion de avisos bajo responsabilidad del sujeto obligado."
+}

@@ -1,0 +1,84 @@
+{
+  "synthetic_fixture": true,
+  "version": "2026.12.01-demo",
+  "disclaimer": "LISTADO SINTETICO DE PRUEBA (NO PRODUCCION)",
+  "jurisdicciones_riesgo": {
+    "PA": "GAFI/REFIPRE (ejemplo riesgo)",
+    "VG": "REFIPRE BVI (ejemplo riesgo)",
+    "CY": "Jurisdiccion offshore de monitoreo"
+  },
+  "entries": [
+    {
+      "lista": "SAT_69B",
+      "estatus": "definitivo",
+      "rfc": "SFS26010169B",
+      "nombre": "Servicios Integrales Fantasma del Sureste, S.A. de C.V.",
+      "aliases": [],
+      "oficio_dof": "500-05-2026-DEMO-69B",
+      "fund_ref": "cff:69-B"
+    },
+    {
+      "lista": "SAT_69B_BIS",
+      "estatus": "definitivo",
+      "rfc": "SFS26010169B",
+      "nombre": "Servicios Integrales Fantasma del Sureste S.A. de C.V.",
+      "aliases": [],
+      "oficio_dof": "500-05-2026-DEMO-69BBIS",
+      "fund_ref": "cff:69-B_Bis"
+    },
+    {
+      "lista": "SAT_49_BIS",
+      "estatus": "suspendido_cfdi_falso",
+      "rfc": "CPA190909XX9",
+      "nombre": "Constructora y Pavimentos del Altiplano Dorado, S.A. de C.V.",
+      "aliases": [],
+      "oficio_dof": "500-05-2026-DEMO-49BIS",
+      "fund_ref": "cff:49_Bis"
+    },
+    {
+      "lista": "SAT_69_NO_LOCALIZADO",
+      "estatus": "no_localizado",
+      "rfc": "SDC240404XX8",
+      "nombre": "Soberana Digital Cripto-Bienes, S.A. de C.V.",
+      "aliases": [],
+      "oficio_dof": "SAT-69-2026-DEMO",
+      "fund_ref": "cff:69"
+    },
+    {
+      "lista": "OFAC_SLS",
+      "estatus": "sdn_blocked",
+      "rfc": "",
+      "nombre": "Viktor Konstantinovich Volkov Sokolov",
+      "aliases": ["Viktor Volkov-Sokolov", "V. Volkov Sokolov"],
+      "oficio_dof": "OFAC-SDN-DEMO-001",
+      "fund_ref": "lfpiorpi:18"
+    },
+    {
+      "lista": "PDN_S3S",
+      "estatus": "inhabilitado_grave",
+      "rfc": "",
+      "nombre": "Juvenal Aristoteles Mondragon Zavala",
+      "aliases": ["Lic. Juvenal Mondragon-Zavala"],
+      "oficio_dof": "PDN-S3S-2026-DEMO",
+      "fund_ref": "lfpiorpi:18"
+    },
+    {
+      "lista": "PDN_S3P",
+      "estatus": "particular_sancionado",
+      "rfc": "CPA190909XX9",
+      "nombre": "Constructora y Pavimentos del Altiplano Dorado SA de CV",
+      "aliases": [],
+      "oficio_dof": "PDN-S3P-2026-DEMO",
+      "fund_ref": "lfpiorpi:18"
+    },
+    {
+      "lista": "WORLD_BANK",
+      "estatus": "debarred",
+      "rfc": "",
+      "nombre": "Constructora y Pavimentos del Altiplano Dorado",
+      "aliases": [],
+      "oficio_dof": "WB-DEBAR-2026-DEMO",
+      "fund_ref": "lfpiorpi:18"
+    }
+  ]
+}

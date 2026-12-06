@@ -1,0 +1,124 @@
+# `glosador-cli` (`glosador`)
+
+CLI compacto para agentes de IA y auditores, construido sobre un **motor determinista local** (`lex_core`) de cumplimiento inmobiliario mexicano (**0 llamadas de red y 0 PII hacia la nube** en todo el vertical `compliance`) más consulta abierta opcional al corpus vivo de Glosador (`ley` y `dof`).
+
+> **Advertencia jurídica**: herramienta auxiliar determinista. Todos los dictámenes devuelven `"hso": true` (*Human Sign-Off*) y `"fund"` verificables; no sustituyen asesoría legal ni la firma/presentación de avisos bajo responsabilidad del sujeto obligado.
+
+---
+
+## 1. Instalación rápida
+
+Requiere **Python `>= 3.12`**.
+
+### Con `uv` (recomendado)
+
+```bash
+uv venv
+uv pip install -e ".[dev]"
+```
+
+### Con `pip` estándar
+
+```bash
+python -m venv .venv
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+# Linux/macOS: source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+Verifica la instalación ejecutando:
+
+```bash
+glosador schema
+```
+
+---
+
+## 2. Arquitectura y reglas de salida para agentes
+
+1. **Capa local (`glosador compliance ...`)**: usa paquetes de reglas autocontenidos (`src/lex_core/rulepacks/inmobiliario-mx/2026.12.01/`) con parámetros (`UMA 2026` = `$117.31 MXN`, umbral `8,025 UMA` = `$941,412.75 MXN`), vigencia bitemporal (`[vigencia_inicio, vigencia_fin)`), artículos congelados en `corpus/` con verificación `SHA-256` e índices de listas en `watchlists/`.
+2. **Capa abierta (`glosador ley ...`, `glosador dof ...`, `glosador sync ...`)**: única capa que usa red (`httpx` cargado bajo demanda); `ley` y `dof` requieren `GLOSADOR_API_KEY` (variable de entorno o `.env`).
+3. **Formato y recorte de contexto**:
+   - Fuera de TTY emite `json-min` en una sola línea sin códigos ANSI; en TTY emite `json` legible.
+   - Banderas transversales: `--format json-min|json`, `--fields k1,k2`, `--limit N`, `--out archivo.json` (guarda el dictamen completo en disco y devuelve recibo compacto en `stdout`), `--rulepack <ruta>` e `--input -` para leer desde `stdin`.
+
+---
+
+## 3. Comandos disponibles
+
+### Descubrimiento progresivo
+
+```bash
+glosador schema
+glosador schema compliance check-tx
+```
+
+### Vertical local `compliance` (sin red, sin PII)
+
+| Comando | Qué evalúa | Ejemplo |
+| :--- | :--- | :--- |
+| `glosador compliance cite [ref \| --list]` | Lee artículos congelados en `corpus/` del Rulepack y valida su `SHA-256` (`< 5 ms`). | `glosador compliance cite lfpiorpi:32` |
+| `glosador compliance check-tx --input <json>` | Umbral LFPIORPI `8,025 UMA` (`$941,412.75 MXN`), acumulación móvil de `6` meses y tope de efectivo (`Art. 32`). | `glosador compliance check-tx --input examples/tx_apartado.json` |
+| `glosador compliance check-fiscal --input <json>` | Prorrateo de IVA (`casa habitación` exenta vs. `comercial` o `condo-hotel` al `16%`) y umbrales de efectivo LISR (`$2,000.00 MXN` deducibilidad, `$100,000.00 MXN` informativa). | `glosador compliance check-fiscal --input examples/tx_fiscal_mixto.json` |
+| `glosador compliance check-screen --input <json>` | Cruce local exacto (RFC/nombre) y aproximado (*fuzzy*, umbral por defecto `0.78`) contra `SAT_69B`, `SAT_49_BIS`, `SAT_69B_BIS`, `SAT_69`, `OFAC_SLS`, `ONU_UNSC`, `PDN_S3S`, `PDN_S3P`, `WORLD_BANK` y `GAFI_REFIPRE`. Acepta un `ScreenTarget` o un lote CRM. | `glosador compliance check-screen --input examples/crm_clientes_dificiles.json` |
+| `glosador compliance check-bc --input <json>` | Resolución de Beneficiario Controlador en cadenas societarias y fideicomisos (`> 15%` CFF vs. `> 25%` LFPIORPI), con `--stance conservadora\|literal` y emisión de `forks[]`. | `glosador compliance check-bc --input grafo.json --stance conservadora` |
+| `glosador compliance check-crm --input <json>` | Auditoría unificada de lote CRM (PLD + Fiscal + Listas) aplicando **Patrón Semáforo Opaco** (`Art. 38 LFPIORPI`: `public_gate` vs. `compliance_channel`). | `glosador compliance check-crm --input examples/crm_clientes_dificiles.json` |
+
+### Sincronización de listas externas (`sync lists`)
+
+```bash
+glosador sync lists
+```
+
+Descarga y verifica por `SHA-256` el corte firmado `glosador.watchlist_snapshot.v1` generado por el proyecto separado `glosador-listas` (SAT, OFAC, ONU, PDN y Banco Mundial) para dejarlo listo en local sin exponer PII de tus clientes al exterior.
+
+### Consulta abierta (requiere `GLOSADOR_API_KEY`)
+
+Para investigar normas fuera de `corpus/`:
+
+```bash
+glosador ley buscar "LFPIORPI" --limit 5
+glosador ley leer lfpiorpi --art 32 --fraccion I
+glosador dof consultar "UMA 2026" --fecha 2026-01-01..2026-12-31
+```
+
+---
+
+## 4. Códigos de salida (`ExitCode`)
+
+| Código | Constante | Significado |
+| :---: | :--- | :--- |
+| `0` | `OK` | Operación o consulta limpia (`ok: true`, `sev: "INFO"`). |
+| `2` | `ALERT` | Alerta preventiva (`sev: "WARN"`) o bloqueo normativo (`sev: "BLOCK"`). Revisar `code`, `fund[]`, `act[]` y `forks[]`. |
+| `3` | `INVALID_INPUT` | JSON malformado, esquema Pydantic inválido, bandera/comando desconocido o archivo inexistente. |
+| `4` | `RULEPACK_STALE` | La `fecha` evaluada está fuera de `[vigencia_inicio, vigencia_fin)` del Rulepack (*tempus regit actum*). |
+| `5` | `AUTH_ERROR` | Falta `GLOSADOR_API_KEY`, token rechazado o límite de plan en consulta abierta (`ley`/`dof`). |
+| `6` | `SOURCE_UNVERIFIABLE` | Fuente remota inalcanzable, documento no citable o integridad `SHA-256` rota en `corpus/`. |
+
+---
+
+## 5. Ejemplos incluidos en `examples/`
+
+- [`examples/tx_apartado.json`](./examples/tx_apartado.json): pago de `$450,000.00 MXN` acumulado con un pago previo de `$500,000.00 MXN` dentro de `6` meses (`$950,000.00 MXN >= $941,412.75 MXN` → dispara `PLD_ACUMULACION_6M`, código de salida `2`).
+- [`examples/tx_fiscal_mixto.json`](./examples/tx_fiscal_mixto.json): operación mixta terreno + construcción habitacional + construcción comercial con efectivo de `$50,000.00 MXN` para evaluar prorrateo de IVA y tope de deducibilidad en efectivo (`check-fiscal`).
+- [`examples/crm_clientes_dificiles.json`](./examples/crm_clientes_dificiles.json): catálogo de `10` prospectos **100 % ficticios** (`CLI-01` a `CLI-10`) que ejercitan los 7 canarios interpretativos (`C-01` a `C-07`), listas SAT/OFAC/PDN/Banco Mundial, fideicomisos en zona restringida, `USDC` y un control negativo (`CLI-10`).
+
+---
+
+## 6. Ejecución de pruebas (`pytest`)
+
+La suite de pruebas locales bloquea sockets de red para garantizar aislamiento total en `compliance` y `lex_core`:
+
+```bash
+pytest
+```
+
+La prueba de integración en vivo [`tests/test_live_glosador.py`](./tests/test_live_glosador.py) se omite automáticamente si `GLOSADOR_API_KEY` no está definida; para incluirla:
+
+```bash
+# PowerShell
+$env:GLOSADOR_API_KEY="tu_api_key"
+pytest
+```
+
+Para detalles de diseño sobre Rulepacks v2, canarios interpretativos y la integración externa de listas, consulta [`docs/MAPA_CLI_Y_RULEPACKS.md`](./docs/MAPA_CLI_Y_RULEPACKS.md) y [`docs/HANDOFF_GLOSADOR_LISTAS_KYC.md`](./docs/HANDOFF_GLOSADOR_LISTAS_KYC.md).

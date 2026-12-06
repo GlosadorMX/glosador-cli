@@ -1,0 +1,878 @@
+"""Punto de entrada Typer de `glosador` CLI."""
+
+from __future__ import annotations
+
+import json
+import sys
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import typer
+from pydantic import ValidationError
+
+from glosador_cli.contract import ExitCode, emit, emit_error, ensure_utf8_stdio
+from lex_core.beneficial_owner import check_bc
+from lex_core.compliance import check_fiscal, check_tx
+from lex_core.crm_audit import evaluate_crm_batch
+from lex_core.models import BcInput, Dictamen, FiscalInput, PolicyStance, ScreenTarget, TxInput
+from lex_core.rulepack import (
+    RulepackStaleError,
+    get_bundle_dir,
+    list_corpus_refs,
+    load_corpus_entry,
+    load_rulepack,
+    load_watchlist_bundle,
+)
+from lex_core.screening import extract_targets_from_crm, screen_target
+
+ensure_utf8_stdio()
+
+_TYPER_KW = {
+    "rich_markup_mode": None,
+    "pretty_exceptions_enable": False,
+    "add_completion": False,
+}
+
+app = typer.Typer(help="CLI de Glosador para agentes de IA y compliance local.", **_TYPER_KW)
+ley_app = typer.Typer(help="Consulta de leyes vigentes en Glosador.", **_TYPER_KW)
+dof_app = typer.Typer(help="Consulta del Diario Oficial de la Federacion.", **_TYPER_KW)
+compliance_app = typer.Typer(
+    help="Motor local determinista de compliance inmobiliario (sin red ni PII).", **_TYPER_KW
+)
+sync_app = typer.Typer(
+    help="Sincronizacion local de cortes y listas publicas.", **_TYPER_KW
+)
+
+app.add_typer(ley_app, name="ley")
+app.add_typer(dof_app, name="dof")
+app.add_typer(compliance_app, name="compliance")
+app.add_typer(sync_app, name="sync")
+
+
+@dataclass
+class _GlobalOpts:
+    fmt: str | None = None
+    fields: str | None = None
+    limit: int | None = None
+    out: Path | None = None
+    rulepack: Path | None = None
+
+
+def _opts(ctx: typer.Context) -> _GlobalOpts:
+    obj = ctx.obj
+    return obj if isinstance(obj, _GlobalOpts) else _GlobalOpts()
+
+
+def _pick(local: Any, global_val: Any, default: Any = None) -> Any:
+    if local is not None:
+        return local
+    if global_val is not None:
+        return global_val
+    return default
+
+
+@app.callback()
+def _root_callback(
+    ctx: typer.Context,
+    format: str | None = typer.Option(None, "--format", help="json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    limit: int | None = typer.Option(None, "--limit", help="Maximo de elementos en listas."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda la salida completa en disco."),
+    rulepack: Path | None = typer.Option(None, "--rulepack", help="Ruta JSON o dir de rulepack local."),
+) -> None:
+    ctx.obj = _GlobalOpts(fmt=format, fields=fields, limit=limit, out=out, rulepack=rulepack)
+
+
+def _read_json_input(path_arg: str, *, fmt: str | None) -> dict[str, Any]:
+    try:
+        if path_arg == "-":
+            raw_text = sys.stdin.read()
+        else:
+            p = Path(path_arg)
+            if not p.is_file():
+                emit_error(
+                    "INVALID_INPUT", f"Archivo no encontrado: {path_arg}", ExitCode.INVALID_INPUT, fmt=fmt
+                )
+            raw_text = p.read_text(encoding="utf-8")
+        data = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        emit_error("INVALID_INPUT", f"JSON invalido: {exc.msg}", ExitCode.INVALID_INPUT, fmt=fmt)
+    except OSError as exc:
+        emit_error("INVALID_INPUT", f"No se pudo leer entrada: {exc}", ExitCode.INVALID_INPUT, fmt=fmt)
+    if not isinstance(data, dict):
+        emit_error("INVALID_INPUT", "La entrada JSON debe ser un objeto.", ExitCode.INVALID_INPUT, fmt=fmt)
+    return data
+
+
+def _load_rp_or_exit(rp_path: Path | None, *, fmt: str | None):
+    try:
+        return load_rulepack(rp_path)
+    except (OSError, ValueError, ValidationError) as exc:
+        emit_error("INVALID_RULEPACK", f"Rulepack invalido: {exc}", ExitCode.INVALID_INPUT, fmt=fmt)
+
+
+def _run_compliance(
+    *,
+    input_path: str,
+    model_cls: type[TxInput] | type[FiscalInput],
+    evaluator: Any,
+    opts: _GlobalOpts,
+    fmt: str | None,
+    fields: str | None,
+    out: Path | None,
+    rulepack_path: Path | None,
+) -> None:
+    resolved_fmt = _pick(fmt, opts.fmt)
+    resolved_fields = _pick(fields, opts.fields)
+    resolved_out = _pick(out, opts.out)
+    resolved_rp = _pick(rulepack_path, opts.rulepack)
+
+    raw_data = _read_json_input(input_path, fmt=resolved_fmt)
+    try:
+        parsed = model_cls.model_validate(raw_data)
+    except ValidationError as exc:
+        emit_error(
+            "INVALID_INPUT",
+            "Entrada invalida contra el esquema.",
+            ExitCode.INVALID_INPUT,
+            fmt=resolved_fmt,
+            extra={"details": exc.errors(include_url=False, include_context=False)},
+        )
+
+    rp = _load_rp_or_exit(resolved_rp, fmt=resolved_fmt)
+    try:
+        dictamen = evaluator(parsed, rp)
+    except RulepackStaleError as exc:
+        emit_error(
+            "RULEPACK_STALE",
+            str(exc),
+            ExitCode.RULEPACK_STALE,
+            fmt=resolved_fmt,
+            extra={"rp": rp.version},
+        )
+
+    payload = dictamen.model_dump(mode="json")
+    code = ExitCode.OK if dictamen.ok else ExitCode.ALERT
+    emit(payload, exit_code=code, fmt=resolved_fmt, fields=resolved_fields, out=resolved_out)
+
+
+@compliance_app.command("check-tx")
+def cmd_check_tx(
+    ctx: typer.Context,
+    input: str = typer.Option(..., "--input", help="Archivo JSON de operacion o '-' para stdin."),
+    rulepack: Path | None = typer.Option(None, "--rulepack", help="Rulepack JSON o dir alternativo."),
+    format: str | None = typer.Option(None, "--format", help="json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda el dictamen completo en disco."),
+) -> None:
+    """Evalua operacion/apartado inmobiliario (umbral UMA, 6M y efectivo) en local."""
+    _run_compliance(
+        input_path=input,
+        model_cls=TxInput,
+        evaluator=check_tx,
+        opts=_opts(ctx),
+        fmt=format,
+        fields=fields,
+        out=out,
+        rulepack_path=rulepack,
+    )
+
+
+@compliance_app.command("check-fiscal")
+def cmd_check_fiscal(
+    ctx: typer.Context,
+    input: str = typer.Option(..., "--input", help="Archivo JSON fiscal o '-' para stdin."),
+    rulepack: Path | None = typer.Option(None, "--rulepack", help="Rulepack JSON o dir alternativo."),
+    format: str | None = typer.Option(None, "--format", help="json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda el dictamen completo en disco."),
+) -> None:
+    """Evalua prorrateo de IVA casa habitacion vs comercial y escalones de efectivo LISR."""
+    _run_compliance(
+        input_path=input,
+        model_cls=FiscalInput,
+        evaluator=check_fiscal,
+        opts=_opts(ctx),
+        fmt=format,
+        fields=fields,
+        out=out,
+        rulepack_path=rulepack,
+    )
+
+
+@compliance_app.command("cite")
+def cmd_compliance_cite(
+    ctx: typer.Context,
+    ref: str | None = typer.Argument(None, help="Referencia congelada (ej. lfpiorpi:32, cff:49_Bis)."),
+    list_all: bool = typer.Option(False, "--list", help="Lista referencias congeladas en el Rulepack."),
+    rulepack: Path | None = typer.Option(None, "--rulepack", help="Directorio del Rulepack."),
+    format: str | None = typer.Option(None, "--format", help="json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda el texto citado en disco."),
+) -> None:
+    """Lee offline articulos congelados dentro del corpus/ del Rulepack (0 red)."""
+    o = _opts(ctx)
+    resolved_fmt = _pick(format, o.fmt)
+    resolved_fields = _pick(fields, o.fields)
+    resolved_out = _pick(out, o.out)
+    resolved_rp = _pick(rulepack, o.rulepack)
+    bundle_dir = get_bundle_dir(resolved_rp)
+    rp = _load_rp_or_exit(bundle_dir, fmt=resolved_fmt)
+
+    if list_all or not ref:
+        emit(
+            {"ok": True, "rp": rp.version, "refs": list_corpus_refs(bundle_dir)},
+            exit_code=ExitCode.OK,
+            fmt=resolved_fmt,
+            fields=resolved_fields,
+            out=resolved_out,
+        )
+
+    try:
+        entry = load_corpus_entry(ref, bundle_dir)
+    except KeyError as exc:
+        emit_error("UNKNOWN_REF", str(exc), ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+    except (OSError, ValueError) as exc:
+        emit_error("CORPUS_CORRUPT", str(exc), ExitCode.SOURCE_UNVERIFIABLE, fmt=resolved_fmt)
+
+    emit(
+        {"ok": True, "rp": rp.version, **entry.model_dump(mode="json")},
+        exit_code=ExitCode.OK,
+        fmt=resolved_fmt,
+        fields=resolved_fields,
+        out=resolved_out,
+    )
+
+
+@compliance_app.command("check-screen")
+def cmd_check_screen(
+    ctx: typer.Context,
+    input: str = typer.Option(..., "--input", help="JSON de objetivo o lote CRM ('clientes') o '-'."),
+    watchlists: Path | None = typer.Option(None, "--watchlists", help="Indice JSON de listas locales."),
+    threshold: float = typer.Option(0.78, "--threshold", help="Umbral fuzzy de similitud (0.0-1.0)."),
+    fecha: str | None = typer.Option(None, "--fecha", help="Fecha de evaluacion YYYY-MM-DD."),
+    rulepack: Path | None = typer.Option(None, "--rulepack", help="Rulepack local."),
+    limit: int | None = typer.Option(None, "--limit", help="Maximo de clientes en respuesta lote."),
+    format: str | None = typer.Option(None, "--format", help="json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda resultado completo en disco."),
+) -> None:
+    """Cruza prospectos o CRM completo contra listas SAT/OFAC/PDN en local (0 PII a la nube)."""
+    o = _opts(ctx)
+    resolved_fmt = _pick(format, o.fmt)
+    resolved_fields = _pick(fields, o.fields)
+    resolved_limit = _pick(limit, o.limit)
+    resolved_out = _pick(out, o.out)
+    resolved_rp = _pick(rulepack, o.rulepack)
+    bundle_dir = get_bundle_dir(resolved_rp)
+    rp = _load_rp_or_exit(bundle_dir, fmt=resolved_fmt)
+
+    eval_date: date | None = None
+    if fecha:
+        try:
+            eval_date = date.fromisoformat(fecha)
+        except ValueError:
+            emit_error("INVALID_INPUT", f"Fecha invalida: {fecha}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+
+    try:
+        wl_data = load_watchlist_bundle(bundle_dir, watchlists)
+    except (OSError, ValueError) as exc:
+        emit_error("INVALID_WATCHLIST", f"Watchlist invalida: {exc}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+
+    raw_data = _read_json_input(input, fmt=resolved_fmt)
+
+    if isinstance(raw_data.get("clientes"), list):
+        targets = extract_targets_from_crm(raw_data)
+        items: list[dict[str, Any]] = []
+        hits_count = 0
+        try:
+            for t in targets:
+                d = screen_target(t, wl_data, rp, threshold=threshold, fecha=eval_date)
+                matches = d.calc.get("matches", [])
+                if not d.ok:
+                    hits_count += 1
+                items.append({
+                    "id": t.id,
+                    "nombre": t.nombre,
+                    "ok": d.ok,
+                    "code": d.code,
+                    "sev": d.sev,
+                    "matches_count": len(matches),
+                    "listas": sorted({m["lista"] for m in matches}),
+                    "top_match": matches[0] if matches else None,
+                })
+        except RulepackStaleError as exc:
+            emit_error("RULEPACK_STALE", str(exc), ExitCode.RULEPACK_STALE, fmt=resolved_fmt, extra={"rp": rp.version})
+
+        has_block = any(it["sev"] == "BLOCK" for it in items)
+        payload = {
+            "ok": hits_count == 0,
+            "code": "ALLOWED" if hits_count == 0 else ("SCREEN_BLOCK_HIT" if has_block else "SCREEN_REVIEW_HIT"),
+            "sev": "INFO" if hits_count == 0 else ("BLOCK" if has_block else "WARN"),
+            "total": len(items),
+            "hits_count": hits_count,
+            "rp": rp.version,
+            "hso": True,
+            "disclaimer": rp.disclaimer,
+            "items": items,
+        }
+        emit(
+            payload,
+            exit_code=ExitCode.OK if hits_count == 0 else ExitCode.ALERT,
+            fmt=resolved_fmt,
+            fields=resolved_fields,
+            limit=resolved_limit,
+            out=resolved_out,
+        )
+
+    try:
+        target = ScreenTarget.model_validate(raw_data)
+    except ValidationError as exc:
+        emit_error(
+            "INVALID_INPUT",
+            "Entrada invalida contra ScreenTarget.",
+            ExitCode.INVALID_INPUT,
+            fmt=resolved_fmt,
+            extra={"details": exc.errors(include_url=False, include_context=False)},
+        )
+
+    try:
+        d = screen_target(target, wl_data, rp, threshold=threshold, fecha=eval_date)
+    except RulepackStaleError as exc:
+        emit_error("RULEPACK_STALE", str(exc), ExitCode.RULEPACK_STALE, fmt=resolved_fmt, extra={"rp": rp.version})
+
+    emit(
+        d.model_dump(mode="json"),
+        exit_code=ExitCode.OK if d.ok else ExitCode.ALERT,
+        fmt=resolved_fmt,
+        fields=resolved_fields,
+        out=resolved_out,
+    )
+
+
+@compliance_app.command("check-bc")
+def cmd_check_bc(
+    ctx: typer.Context,
+    input: str = typer.Option(..., "--input", help="JSON BcInput de grafo societario o '-'."),
+    stance: PolicyStance | None = typer.Option(None, "--stance", help="Postura: conservadora o literal."),
+    rulepack: Path | None = typer.Option(None, "--rulepack", help="Rulepack local."),
+    format: str | None = typer.Option(None, "--format", help="json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda dictamen completo en disco."),
+) -> None:
+    """Resuelve Beneficiario Controlador en cadenas/fideicomisos (LFPIORPI vs CFF)."""
+    o = _opts(ctx)
+    resolved_fmt = _pick(format, o.fmt)
+    resolved_fields = _pick(fields, o.fields)
+    resolved_out = _pick(out, o.out)
+    resolved_rp = _pick(rulepack, o.rulepack)
+
+    raw_data = _read_json_input(input, fmt=resolved_fmt)
+    if stance is not None:
+        raw_data["stance"] = stance
+
+    try:
+        parsed = BcInput.model_validate(raw_data)
+    except ValidationError as exc:
+        emit_error(
+            "INVALID_INPUT",
+            "Entrada invalida contra BcInput.",
+            ExitCode.INVALID_INPUT,
+            fmt=resolved_fmt,
+            extra={"details": exc.errors(include_url=False, include_context=False)},
+        )
+
+    rp = _load_rp_or_exit(resolved_rp, fmt=resolved_fmt)
+    try:
+        dictamen = check_bc(parsed, rp)
+    except RulepackStaleError as exc:
+        emit_error("RULEPACK_STALE", str(exc), ExitCode.RULEPACK_STALE, fmt=resolved_fmt, extra={"rp": rp.version})
+    except ValueError as exc:
+        emit_error("INVALID_INPUT", str(exc), ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+
+    emit(
+        dictamen.model_dump(mode="json"),
+        exit_code=ExitCode.OK if dictamen.ok else ExitCode.ALERT,
+        fmt=resolved_fmt,
+        fields=resolved_fields,
+        out=resolved_out,
+    )
+
+
+@compliance_app.command("check-crm")
+def cmd_check_crm(
+    ctx: typer.Context,
+    input: str = typer.Option(..., "--input", help="JSON CRM con arreglo 'clientes' o '-'."),
+    stance: PolicyStance = typer.Option("conservadora", "--stance", help="Postura: conservadora o literal."),
+    watchlists: Path | None = typer.Option(None, "--watchlists", help="Indice JSON de listas locales."),
+    threshold: float = typer.Option(0.78, "--threshold", help="Umbral fuzzy de similitud (0.0-1.0)."),
+    rulepack: Path | None = typer.Option(None, "--rulepack", help="Rulepack local."),
+    limit: int | None = typer.Option(None, "--limit", help="Maximo de clientes devueltos."),
+    format: str | None = typer.Option(None, "--format", help="json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda auditoria completa en disco."),
+) -> None:
+    """Audita un lote CRM completo (PLD + Fiscal + Listas) en local con Semaforo Opaco."""
+    o = _opts(ctx)
+    resolved_fmt = _pick(format, o.fmt)
+    resolved_fields = _pick(fields, o.fields)
+    resolved_limit = _pick(limit, o.limit)
+    resolved_out = _pick(out, o.out)
+    resolved_rp = _pick(rulepack, o.rulepack)
+
+    bundle_dir = get_bundle_dir(resolved_rp)
+    rp = _load_rp_or_exit(bundle_dir, fmt=resolved_fmt)
+    try:
+        wl_data = load_watchlist_bundle(bundle_dir, watchlists)
+    except (OSError, ValueError) as exc:
+        emit_error("INVALID_WATCHLIST", f"Watchlist invalida: {exc}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+
+    raw_data = _read_json_input(input, fmt=resolved_fmt)
+    if not isinstance(raw_data.get("clientes"), list):
+        emit_error("INVALID_INPUT", "Se requiere un arreglo 'clientes' en el JSON.", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+
+    try:
+        payload = evaluate_crm_batch(raw_data, rp, wl_data, stance=stance, threshold=threshold)
+    except RulepackStaleError as exc:
+        emit_error("RULEPACK_STALE", str(exc), ExitCode.RULEPACK_STALE, fmt=resolved_fmt, extra={"rp": rp.version})
+    except (KeyError, TypeError, ValidationError) as exc:
+        emit_error("INVALID_INPUT", f"Registro CRM invalido: {exc}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+
+    emit(
+        payload,
+        exit_code=ExitCode.OK if payload["ok"] else ExitCode.ALERT,
+        fmt=resolved_fmt,
+        fields=resolved_fields,
+        limit=resolved_limit,
+        out=resolved_out,
+    )
+
+
+@sync_app.command("lists")
+def cmd_sync_lists(
+    ctx: typer.Context,
+    source: str = typer.Option(..., "--source", help="Ruta JSON local o URL HTTPS de snapshot."),
+    dest: Path | None = typer.Option(None, "--dest", help="Destino local (default ~/.glosador/watchlists/latest.json)."),
+    sha256: str = typer.Option("", "--sha256", help="SHA-256 esperado para verificar integridad."),
+    format: str | None = typer.Option(None, "--format", help="json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda recibo en disco."),
+) -> None:
+    """Descarga o copia un corte inmutable de listas validando JSON y SHA-256."""
+    import hashlib
+
+    o = _opts(ctx)
+    resolved_fmt = _pick(format, o.fmt)
+    resolved_fields = _pick(fields, o.fields)
+    resolved_out = _pick(out, o.out)
+    target_dest = dest or (Path.home() / ".glosador" / "watchlists" / "latest.json")
+
+    if source.startswith(("http://", "https://")):
+        import httpx
+
+        try:
+            resp = httpx.get(source, timeout=20.0)
+            resp.raise_for_status()
+            raw_bytes = resp.content
+        except httpx.HTTPError as exc:
+            emit_error("SOURCE_UNVERIFIABLE", f"Error descargando snapshot: {exc}", ExitCode.SOURCE_UNVERIFIABLE, fmt=resolved_fmt)
+    else:
+        src_path = Path(source)
+        if not src_path.is_file():
+            emit_error("INVALID_INPUT", f"Archivo no encontrado: {source}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+        raw_bytes = src_path.read_bytes()
+
+    actual_sha = hashlib.sha256(raw_bytes).hexdigest()
+    if sha256.strip() and actual_sha.lower() != sha256.strip().lower():
+        emit_error(
+            "SOURCE_UNVERIFIABLE",
+            f"SHA-256 invalido: esperado {sha256.strip()}, obtenido {actual_sha}",
+            ExitCode.SOURCE_UNVERIFIABLE,
+            fmt=resolved_fmt,
+        )
+
+    try:
+        parsed = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        emit_error("INVALID_INPUT", f"Snapshot JSON invalido: {exc}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("entries"), list):
+        emit_error("INVALID_INPUT", "El snapshot debe incluir objeto con lista 'entries'.", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+    sv = parsed.get("schema_version")
+    if sv is not None and sv != "glosador.watchlist_snapshot.v1":
+        emit_error("INVALID_INPUT", f"schema_version no soportada: {sv}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+
+    target_dest.parent.mkdir(parents=True, exist_ok=True)
+    target_dest.write_bytes(raw_bytes)
+    emit(
+        {
+            "ok": True,
+            "version": str(parsed.get("version", "")),
+            "entries_count": len(parsed["entries"]),
+            "sha256": actual_sha,
+            "saved": str(target_dest),
+        },
+        exit_code=ExitCode.OK,
+        fmt=resolved_fmt,
+        fields=resolved_fields,
+        out=resolved_out,
+    )
+
+
+def _call_glosador_mcp(tool: str, args: dict[str, Any], normalizer: Any, fmt: str | None) -> dict[str, Any]:
+    # Importacion diferida para que `compliance` nunca cargue `httpx`.
+    from glosador_cli.mcp_client import AuthError, GlosadorMcpClient, SourceUnverifiableError
+
+    try:
+        with GlosadorMcpClient() as client:
+            raw = client.call_tool(tool, args)
+        return normalizer(raw)
+    except AuthError as exc:
+        emit_error("AUTH_ERROR", str(exc), ExitCode.AUTH_ERROR, fmt=fmt)
+    except SourceUnverifiableError as exc:
+        emit_error("SOURCE_UNVERIFIABLE", str(exc), ExitCode.SOURCE_UNVERIFIABLE, fmt=fmt)
+
+
+@ley_app.command("buscar")
+def cmd_ley_buscar(
+    ctx: typer.Context,
+    query: str = typer.Argument(..., help="Sigla, nombre de ley o concepto juridico."),
+    doc: str = typer.Option("", "--doc", help="Acota la busqueda a un documento."),
+    materia: str = typer.Option("", "--materia", help="Materia tematica."),
+    jurisdiccion: str = typer.Option("", "--jurisdiccion", help="Federal o Estatal."),
+    entidad: str = typer.Option("", "--entidad", help="Entidad federativa si aplica."),
+    limit: int | None = typer.Option(None, "--limit", help="Maximo de resultados (default 5)."),
+    format: str | None = typer.Option(None, "--format", help="json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda resultado en disco."),
+) -> None:
+    """Busca instrumentos legislativos en Glosador."""
+    from glosador_cli.mcp_client import normalize_ley_buscar
+
+    o = _opts(ctx)
+    resolved_fmt = _pick(format, o.fmt)
+    resolved_limit = _pick(limit, o.limit, 5)
+    payload = _call_glosador_mcp(
+        "ley_buscar",
+        {
+            "query": query,
+            "documento": doc,
+            "materia": materia,
+            "jurisdiccion": jurisdiccion,
+            "entidad": entidad,
+            "max_resultados": min(max(int(resolved_limit), 1), 15),
+        },
+        normalize_ley_buscar,
+        resolved_fmt,
+    )
+    emit(
+        payload,
+        exit_code=ExitCode.OK,
+        fmt=resolved_fmt,
+        fields=_pick(fields, o.fields),
+        limit=resolved_limit,
+        out=_pick(out, o.out),
+    )
+
+
+@ley_app.command("leer")
+def cmd_ley_leer(
+    ctx: typer.Context,
+    doc_id: str = typer.Argument(..., help="Identificador del instrumento (ej. lfpiorpi)."),
+    art: str = typer.Option(..., "--art", help="Articulo o transitorio a leer."),
+    fraccion: str = typer.Option("", "--fraccion", help="Fraccion opcional."),
+    inciso: str = typer.Option("", "--inciso", help="Inciso opcional."),
+    apartado: str = typer.Option("", "--apartado", help="Apartado opcional."),
+    format: str | None = typer.Option(None, "--format", help="json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda resultado en disco."),
+) -> None:
+    """Lee un articulo citable exacto en Glosador (escape hatch fuera de corpus/)."""
+    from glosador_cli.mcp_client import normalize_ley_leer
+
+    o = _opts(ctx)
+    resolved_fmt = _pick(format, o.fmt)
+    payload = _call_glosador_mcp(
+        "ley_leer",
+        {
+            "documento": doc_id,
+            "articulo": art,
+            "fraccion": fraccion,
+            "inciso": inciso,
+            "apartado": apartado,
+        },
+        normalize_ley_leer,
+        resolved_fmt,
+    )
+    emit(
+        payload,
+        exit_code=ExitCode.OK,
+        fmt=resolved_fmt,
+        fields=_pick(fields, o.fields),
+        out=_pick(out, o.out),
+    )
+
+
+@dof_app.command("consultar")
+def cmd_dof_consultar(
+    ctx: typer.Context,
+    query: str = typer.Argument("", help="Texto o instrumento a buscar en el DOF."),
+    fecha: str = typer.Option("", "--fecha", help="YYYY, YYYY-MM, YYYY-MM-DD o A..B."),
+    tipo: str = typer.Option("", "--tipo", help="Tipo de publicacion."),
+    entidad: str = typer.Option("", "--entidad", help="Dependencia o entidad emisora."),
+    pub_id: str = typer.Option("", "--pub-id", help="ID de publicacion DOF."),
+    completo: bool = typer.Option(False, "--completo", help="Solicita contenido integro."),
+    limit: int | None = typer.Option(None, "--limit", help="Maximo de resultados (default 5)."),
+    format: str | None = typer.Option(None, "--format", help="json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda resultado en disco."),
+) -> None:
+    """Consulta publicaciones en el Diario Oficial de la Federacion."""
+    from glosador_cli.mcp_client import normalize_dof_consultar
+
+    o = _opts(ctx)
+    resolved_fmt = _pick(format, o.fmt)
+    resolved_limit = _pick(limit, o.limit, 5)
+    if not (query.strip() or fecha.strip() or pub_id.strip()):
+        emit_error(
+            "INVALID_INPUT",
+            "Proporciona query, --fecha o --pub-id para consultar el DOF.",
+            ExitCode.INVALID_INPUT,
+            fmt=resolved_fmt,
+        )
+    args: dict[str, Any] = {
+        "query": query,
+        "fecha": fecha,
+        "tipo": tipo,
+        "entidad": entidad,
+        "publicacion_id": pub_id,
+        "max_resultados": min(max(int(resolved_limit), 1), 15),
+    }
+    if completo:
+        args["contenido"] = "completo"
+
+    payload = _call_glosador_mcp("dof_consultar", args, normalize_dof_consultar, resolved_fmt)
+    emit(
+        payload,
+        exit_code=ExitCode.OK,
+        fmt=resolved_fmt,
+        fields=_pick(fields, o.fields),
+        limit=resolved_limit,
+        out=_pick(out, o.out),
+    )
+
+
+_EXIT_CODES_DOC = {
+    "0": "limpio",
+    "2": "alerta_o_bloqueo_normativo",
+    "3": "entrada_invalida",
+    "4": "rulepack_vencido",
+    "5": "auth_o_plan",
+    "6": "fuente_no_verificable",
+}
+
+
+def _command_schemas() -> dict[str, dict[str, Any]]:
+    dictamen_schema = Dictamen.model_json_schema()
+    return {
+        "compliance check-tx": {
+            "cmd": "compliance check-tx",
+            "local_only": True,
+            "input_schema": TxInput.model_json_schema(),
+            "output_schema": dictamen_schema,
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+        "compliance check-fiscal": {
+            "cmd": "compliance check-fiscal",
+            "local_only": True,
+            "input_schema": FiscalInput.model_json_schema(),
+            "output_schema": dictamen_schema,
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+        "compliance check-screen": {
+            "cmd": "compliance check-screen",
+            "local_only": True,
+            "input_schema": ScreenTarget.model_json_schema(),
+            "output_schema": dictamen_schema,
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+        "compliance check-bc": {
+            "cmd": "compliance check-bc",
+            "local_only": True,
+            "input_schema": BcInput.model_json_schema(),
+            "output_schema": dictamen_schema,
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+        "compliance check-crm": {
+            "cmd": "compliance check-crm",
+            "local_only": True,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "clientes": {"type": "array"},
+                    "stance": {"type": "string", "enum": ["conservadora", "literal"]},
+                },
+                "required": ["clientes"],
+            },
+            "output_schema": {"type": "object"},
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+        "sync lists": {
+            "cmd": "sync lists",
+            "local_only": False,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "source": {"type": "string"},
+                    "dest": {"type": "string"},
+                    "sha256": {"type": "string"},
+                },
+                "required": ["source"],
+            },
+            "output_schema": {"type": "object"},
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+        "compliance cite": {
+            "cmd": "compliance cite",
+            "local_only": True,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "ref": {"type": "string"},
+                    "list": {"type": "boolean", "default": False},
+                },
+            },
+            "output_schema": {
+                "type": "object",
+                "properties": {
+                    "ok": {"type": "boolean"},
+                    "rp": {"type": "string"},
+                    "ref": {"type": "string"},
+                    "sha256": {"type": "string"},
+                    "txt": {"type": "string"},
+                },
+            },
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+        "ley buscar": {
+            "cmd": "ley buscar",
+            "local_only": False,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "doc": {"type": "string"},
+                    "materia": {"type": "string"},
+                    "jurisdiccion": {"type": "string"},
+                    "entidad": {"type": "string"},
+                    "limit": {"type": "integer", "default": 5},
+                },
+                "required": ["query"],
+            },
+            "output_schema": {
+                "type": "object",
+                "properties": {
+                    "ok": {"type": "boolean"},
+                    "total": {"type": "integer"},
+                    "items": {"type": "array"},
+                },
+            },
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+        "ley leer": {
+            "cmd": "ley leer",
+            "local_only": False,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "doc_id": {"type": "string"},
+                    "art": {"type": "string"},
+                    "fraccion": {"type": "string"},
+                    "inciso": {"type": "string"},
+                    "apartado": {"type": "string"},
+                },
+                "required": ["doc_id", "art"],
+            },
+            "output_schema": {
+                "type": "object",
+                "properties": {
+                    "ok": {"type": "boolean"},
+                    "doc": {"type": "string"},
+                    "art": {"type": "string"},
+                    "dof": {"type": "string"},
+                    "citable": {"type": "boolean"},
+                    "url": {"type": "string"},
+                    "txt": {"type": "string"},
+                },
+            },
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+        "dof consultar": {
+            "cmd": "dof consultar",
+            "local_only": False,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "fecha": {"type": "string"},
+                    "tipo": {"type": "string"},
+                    "entidad": {"type": "string"},
+                    "pub_id": {"type": "string"},
+                    "completo": {"type": "boolean", "default": False},
+                    "limit": {"type": "integer", "default": 5},
+                },
+            },
+            "output_schema": {"type": "object"},
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+    }
+
+
+@app.command("schema")
+def cmd_schema(
+    ctx: typer.Context,
+    cmd: list[str] = typer.Argument(None, help="Comando a inspeccionar (ej. compliance check-tx)."),
+    format: str | None = typer.Option(None, "--format", help="json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda esquema en disco."),
+) -> None:
+    """Devuelve solo el JSON Schema del comando solicitado (descubrimiento progresivo)."""
+    o = _opts(ctx)
+    resolved_fmt = _pick(format, o.fmt)
+    schemas = _command_schemas()
+
+    if not cmd:
+        emit(
+            {"ok": True, "commands": list(schemas.keys())},
+            exit_code=ExitCode.OK,
+            fmt=resolved_fmt,
+            fields=_pick(fields, o.fields),
+            out=_pick(out, o.out),
+        )
+
+    key = " ".join(part.strip() for part in cmd if part.strip())
+    if key not in schemas:
+        emit_error(
+            "UNKNOWN_COMMAND",
+            f"Comando desconocido: {key}. Disponibles: {', '.join(schemas.keys())}",
+            ExitCode.INVALID_INPUT,
+            fmt=resolved_fmt,
+        )
+
+    emit(
+        {"ok": True, **schemas[key]},
+        exit_code=ExitCode.OK,
+        fmt=resolved_fmt,
+        fields=_pick(fields, o.fields),
+        out=_pick(out, o.out),
+    )
+
+
+def main() -> None:
+    app()
+
+
+if __name__ == "__main__":
+    main()

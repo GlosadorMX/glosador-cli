@@ -1,0 +1,530 @@
+{
+  "schema_version": "1.0",
+  "synthetic_fixture": true,
+  "disclaimer": "DATOS 100% FICTICIOS PARA PRUEBAS DE SOFTWARE — NINGUNA PERSONA, RFC O ENTIDAD ES REAL",
+  "rulepack_objetivo": "2026.12.01",
+  "clientes": [
+    {
+      "id": "CLI-01",
+      "nombre_rimbombante": "Baron Maximiliano de la Torre y Valdepenas",
+      "tipo_persona": "fisica",
+      "nacionalidades": ["MX"],
+      "jurisdiccion_constitucion": "MX-CDMX",
+      "rfc_ficticio": "TOVM800101XX1",
+      "pep": {"es_pep": false, "detalle": null},
+      "estructura_societaria": {
+        "tipo": "directa",
+        "nota": "Compra directa; dos pagos en frontera exacta de ventana movil 6 meses (2026-06-05 incluido, 2026-06-04 excluido)."
+      },
+      "senales_listas_ficticias": {
+        "sat_69b": null,
+        "sat_49bis_cfdi_falso": false,
+        "sat_69_no_localizado": false,
+        "ofac_fuzzy_score": 0.0,
+        "pdn_s3s": false,
+        "pdn_s3p": false,
+        "world_bank_debarred": false,
+        "gafi_jurisdiccion_riesgo": false
+      },
+      "tx_input": {
+        "fecha": "2026-12-05",
+        "monto_mxn": 441412.75,
+        "medio_pago": "transferencia",
+        "tipo_actividad": "compraventa_desarrollo",
+        "historial": [
+          {"fecha": "2026-06-05", "monto_mxn": 500000.00, "medio_pago": "transferencia"},
+          {"fecha": "2026-06-04", "monto_mxn": 600000.00, "medio_pago": "transferencia"}
+        ]
+      },
+      "canario_interpretativo": {
+        "id": "C-03",
+        "tema": "Ventana movil exacta de 6 meses y acumulacion entre pagos fraccionados",
+        "postura_conservadora": "Acumular operaciones del cliente, su conyuge, copropietarios o sobre el mismo inmueble dentro de 6 meses calendario exactos.",
+        "postura_literal": "Acumular unicamente operaciones vinculadas al mismo cliente juridico en los ultimos 6 meses calendario exactos.",
+        "fund": [{"doc": "lfpiorpi", "art": "17 penultimo parrafo", "dof": "16-07-2025"}]
+      },
+      "esperado_fase1": {
+        "tx_code": "PLD_ACUMULACION_6M",
+        "tx_exit": 2
+      },
+      "esperado_fase2": {
+        "alertas": ["CORTE_VENTANA_6M_EXACTO_8025_UMA"],
+        "listas_disparadas": []
+      }
+    },
+    {
+      "id": "CLI-02",
+      "nombre_rimbombante": "Condesa Anastacia von Eschenbach-Mendoza (Fideicomiso Irrevocable Estrella Polar 404)",
+      "tipo_persona": "fideicomiso",
+      "nacionalidades": ["MX", "AT"],
+      "jurisdiccion_constitucion": "MX-QR -> VG (BVI) -> US-DE",
+      "rfc_ficticio": "FEP260303XX2",
+      "pep": {"es_pep": false, "detalle": null},
+      "estructura_societaria": {
+        "tipo": "fideicomiso_zona_restringida",
+        "fideicomisario": "Aurelia Maritime Holdings Ltd. (Islas Virgenes Britanicas)",
+        "holding_superior": "Pegasus Coast Ventures LLC (Delaware, EE. UU.)",
+        "socios_finales": [
+          {"nombre": "Anastacia von Eschenbach-Mendoza", "pct": 25.00, "parentesco": "hermana"},
+          {"nombre": "Leopoldo von Eschenbach-Mendoza", "pct": 25.00, "parentesco": "hermano"},
+          {"nombre": "Archibaldo Mendoza-Keller", "pct": 25.00, "parentesco": "primo"},
+          {"nombre": "Ottilia Keller de Eschenbach", "pct": 25.00, "parentesco": "madre"}
+        ]
+      },
+      "senales_listas_ficticias": {
+        "sat_69b": null,
+        "sat_49bis_cfdi_falso": false,
+        "sat_69_no_localizado": false,
+        "ofac_fuzzy_score": 0.12,
+        "pdn_s3s": false,
+        "pdn_s3p": false,
+        "world_bank_debarred": false,
+        "gafi_jurisdiccion_riesgo": true
+      },
+      "tx_input": {
+        "fecha": "2026-12-05",
+        "monto_mxn": 6500000.00,
+        "medio_pago": "transferencia",
+        "tipo_actividad": "compraventa_desarrollo",
+        "historial": []
+      },
+      "canario_interpretativo": {
+        "id": "C-01",
+        "tema": "Empate 25.00% de Beneficiario Controlador en cadena offshore y fideicomiso",
+        "postura_conservadora": "Aplicar criterio de grupo familiar/control efectivo y umbral CFF > 15%, recabando KYC de los 4 socios y todas las partes del fideicomiso.",
+        "postura_literal": "Ninguno supera > 25% individual en LFPIORPI; escalar a criterio de control por asamblea/administracion (Art. 3 III b i y iii).",
+        "fund": [
+          {"doc": "lfpiorpi", "art": "3 fracc. III inc. b", "dof": "16-07-2025"},
+          {"doc": "cff", "art": "32-B Quater", "dof": "09-04-2026"}
+        ]
+      },
+      "esperado_fase1": {
+        "tx_code": "PLD_AVISO_REQUERIDO",
+        "tx_exit": 2
+      },
+      "esperado_fase2": {
+        "alertas": ["BC_EMPATE_25_PCT", "FIDEICOMISO_MULTI_JURISDICCION_BVI_DE"],
+        "listas_disparadas": ["GAFI_REFIPRE_BVI"]
+      }
+    },
+    {
+      "id": "CLI-03",
+      "nombre_rimbombante": "Don Serafin \"El Rey del Marmol\" Alcantara Montemayor",
+      "tipo_persona": "fisica",
+      "nacionalidades": ["MX"],
+      "jurisdiccion_constitucion": "MX-NL",
+      "rfc_ficticio": "AAMS650515XX3",
+      "pep": {"es_pep": false, "detalle": null},
+      "estructura_societaria": {
+        "tipo": "directa_con_tercero_pagador",
+        "tercero_pagador": {"relacion": "cunado", "deposito_ventanilla_bancaria": true}
+      },
+      "senales_listas_ficticias": {
+        "sat_69b": null,
+        "sat_49bis_cfdi_falso": false,
+        "sat_69_no_localizado": false,
+        "ofac_fuzzy_score": 0.0,
+        "pdn_s3s": false,
+        "pdn_s3p": false,
+        "world_bank_debarred": false,
+        "gafi_jurisdiccion_riesgo": false
+      },
+      "tx_input": {
+        "fecha": "2026-12-05",
+        "monto_mxn": 960000.00,
+        "medio_pago": "efectivo",
+        "tipo_actividad": "compraventa_desarrollo",
+        "historial": []
+      },
+      "canario_interpretativo": {
+        "id": "C-04",
+        "tema": "Deposito de efectivo en ventanilla bancaria y pago por tercero no vinculado",
+        "postura_conservadora": "Bloquear de inmediato efectivo aun depositado en ventanilla bancaria (Art. 32 expreso) y exigir trazabilidad de tercero pagador.",
+        "postura_literal": "Bloquear efectivo por superar 8,025 UMA conforme al articulo 32 primer parrafo sin excepcion bancaria.",
+        "fund": [{"doc": "lfpiorpi", "art": "32 fracc. I", "dof": "16-07-2025"}]
+      },
+      "esperado_fase1": {
+        "tx_code": "PLD_EFECTIVO_PROHIBIDO",
+        "tx_exit": 2
+      },
+      "esperado_fase2": {
+        "alertas": ["BLOQUEO_EFECTIVO_ART_32", "TERCERO_PAGADOR_NO_VINCULADO"],
+        "listas_disparadas": []
+      }
+    },
+    {
+      "id": "CLI-04",
+      "nombre_rimbombante": "Consorcio Inmobiliario Fenix del Caribe, S.A.P.I. de C.V. (A. en P. Riviera Diamante)",
+      "tipo_persona": "moral_y_aenp",
+      "nacionalidades": ["MX"],
+      "jurisdiccion_constitucion": "MX-YUC",
+      "rfc_ficticio": "CIF261020XX4",
+      "pep": {"es_pep": false, "detalle": null},
+      "estructura_societaria": {
+        "tipo": "asociacion_en_participacion",
+        "antiguedad_dias": 45,
+        "asociante": "Consorcio Inmobiliario Fenix del Caribe, S.A.P.I. de C.V.",
+        "asociado_riesgo": {
+          "razon_social": "Servicios Integrales Fantasma del Sureste, S.A. de C.V.",
+          "rfc_ficticio": "SFS26010169B",
+          "participacion_pct": 40.0
+        }
+      },
+      "senales_listas_ficticias": {
+        "sat_69b": "definitivo",
+        "sat_69b_bis": true,
+        "sat_49bis_cfdi_falso": false,
+        "sat_69_no_localizado": false,
+        "ofac_fuzzy_score": 0.0,
+        "pdn_s3s": false,
+        "pdn_s3p": false,
+        "world_bank_debarred": false,
+        "gafi_jurisdiccion_riesgo": false
+      },
+      "tx_input": {
+        "fecha": "2026-12-05",
+        "monto_mxn": 12500000.00,
+        "medio_pago": "transferencia",
+        "tipo_actividad": "recepcion_recursos_desarrollo",
+        "historial": []
+      },
+      "canario_interpretativo": {
+        "id": "C-02",
+        "tema": "Preventa vs. recepcion de recursos para desarrollo inmobiliario en A. en P.",
+        "postura_conservadora": "Clasificar en Art. 17 fracc. V Bis y exigir alta del asociante con su e.firma conforme al Art. 10 Sexies 1 RCG, bloqueando asociado en SAT 69-B.",
+        "postura_literal": "Tratar como compraventa ordinaria Art. 17 fracc. V solo al momento de la transmision inmobiliaria.",
+        "fund": [
+          {"doc": "lfpiorpi", "art": "17 fracc. V Bis", "dof": "16-07-2025"},
+          {"doc": "cff", "art": "69-B", "dof": "09-04-2026"}
+        ]
+      },
+      "esperado_fase1": {
+        "tx_code": "PLD_AVISO_REQUERIDO",
+        "tx_exit": 2
+      },
+      "esperado_fase2": {
+        "alertas": ["ASOCIADO_EFOS_DEFINITIVO_69B", "TRANSMISION_PERDIDAS_69B_BIS", "AENP_ASOCIANTE_OBLIGADO"],
+        "listas_disparadas": ["SAT_69B_DEFINITIVO", "SAT_69B_BIS"]
+      }
+    },
+    {
+      "id": "CLI-05",
+      "nombre_rimbombante": "Excelentisimo Lic. Juvenal Aristoteles Mondragon-Zavala (compradora formal: Renata Mondragon-Zavala)",
+      "tipo_persona": "fisica_con_pep_vinculado",
+      "nacionalidades": ["MX"],
+      "jurisdiccion_constitucion": "MX-EDOMEX",
+      "rfc_ficticio": "MOZR040812XX5",
+      "pep": {
+        "es_pep": true,
+        "detalle": "Ex-subsecretario estatal (separado del cargo hace 8 meses); fondea compra a nombre de hija estudiante de 22 anos sin ingresos declarados."
+      },
+      "estructura_societaria": {
+        "tipo": "prestanombre_familiar_sospecha",
+        "edad_compradora_formal": 22,
+        "origen_recursos": "Transferencia de tercero (padre ex-servidor publico)"
+      },
+      "senales_listas_ficticias": {
+        "sat_69b": null,
+        "sat_49bis_cfdi_falso": false,
+        "sat_69_no_localizado": false,
+        "ofac_fuzzy_score": 0.0,
+        "pdn_s3s": true,
+        "pdn_s3p": false,
+        "world_bank_debarred": false,
+        "gafi_jurisdiccion_riesgo": false
+      },
+      "tx_input": {
+        "fecha": "2026-12-05",
+        "monto_mxn": 18000000.00,
+        "medio_pago": "transferencia",
+        "tipo_actividad": "compraventa_desarrollo",
+        "historial": []
+      },
+      "canario_interpretativo": {
+        "id": "C-05",
+        "tema": "EBR, ex-PEP reciente, familiar sin perfil fiscal y reloj de 24 horas (Art. 38)",
+        "postura_conservadora": "Aplicar debida diligencia reforzada a ex-PEP (< 1 ano) y familiar, enrutar por canal reservado Art. 38 y evaluar Aviso 24h por PDN S3S.",
+        "postura_literal": "Verificar si el ex-servidor estatal conserva condicion PEP vigente; reportar operacion ordinaria por monto >= 8,025 UMA.",
+        "fund": [
+          {"doc": "lfpiorpi", "art": "18 fracc. VII", "dof": "16-07-2025"},
+          {"doc": "lfpiorpi", "art": "38", "dof": "16-07-2025"}
+        ]
+      },
+      "esperado_fase1": {
+        "tx_code": "PLD_AVISO_REQUERIDO",
+        "tx_exit": 2
+      },
+      "esperado_fase2": {
+        "alertas": ["PEP_FAMILIAR_INCONGRUENTE", "PDN_S3S_SANCIONADO", "RELOJ_24H_SEMAFORO_OPACO"],
+        "listas_disparadas": ["PDN_S3S"]
+      }
+    },
+    {
+      "id": "CLI-06",
+      "nombre_rimbombante": "Valkiria Obsidian Investments, S.A. (Panama) & Helios Cyprus Property Holdings Ltd. (Chipre)",
+      "tipo_persona": "moral_extranjera",
+      "nacionalidades": ["PA", "CY"],
+      "jurisdiccion_constitucion": "PA -> CY",
+      "rfc_ficticio": "EXT990101XX6",
+      "pep": {"es_pep": false, "detalle": null},
+      "estructura_societaria": {
+        "tipo": "offshore_multi_salto",
+        "vehiculo_comprador": "Valkiria Obsidian Investments, S.A. (Panama)",
+        "accionista_100": "Helios Cyprus Property Holdings Ltd. (Chipre)",
+        "director_nominativo": "Viktor K. Volkov-Sokolov"
+      },
+      "senales_listas_ficticias": {
+        "sat_69b": null,
+        "sat_49bis_cfdi_falso": false,
+        "sat_69_no_localizado": false,
+        "ofac_fuzzy_score": 0.89,
+        "pdn_s3s": false,
+        "pdn_s3p": false,
+        "world_bank_debarred": false,
+        "gafi_jurisdiccion_riesgo": true,
+        "refipre": true
+      },
+      "tx_input": {
+        "fecha": "2026-12-05",
+        "monto_mxn": 4200000.00,
+        "medio_pago": "transferencia",
+        "tipo_actividad": "compraventa_desarrollo",
+        "historial": []
+      },
+      "canario_interpretativo": {
+        "id": "C-06",
+        "tema": "Estructura offshore multi-salto y homonimo fuzzy en listas OFAC/ONU",
+        "postura_conservadora": "Congelar avance comercial en semaforo opaco hasta descartar homonimia OFAC (score 0.89) y documentar BC ultimo con apostilla.",
+        "postura_literal": "Solicitar identificacion del representante y escritura constitutiva extranjera apostillada sin bloqueo automatico por fuzzy match.",
+        "fund": [
+          {"doc": "lfpiorpi", "art": "18 fracc. III", "dof": "16-07-2025"},
+          {"doc": "cff", "art": "32-B Quater", "dof": "09-04-2026"}
+        ]
+      },
+      "esperado_fase1": {
+        "tx_code": "PLD_AVISO_REQUERIDO",
+        "tx_exit": 2
+      },
+      "esperado_fase2": {
+        "alertas": ["OFAC_FUZZY_MATCH_0_89", "JURISDICCION_GAFI_REFIPRE"],
+        "listas_disparadas": ["OFAC_SLS", "GAFI_LISTA_GRIS"]
+      }
+    },
+    {
+      "id": "CLI-07",
+      "nombre_rimbombante": "Dona Esmeralda \"La Emperatriz de la Hoteleria\" Quintanilla del Valle",
+      "tipo_persona": "fisica",
+      "nacionalidades": ["MX"],
+      "jurisdiccion_constitucion": "MX-BCS",
+      "rfc_ficticio": "QUVE720214XX7",
+      "pep": {"es_pep": false, "detalle": null},
+      "estructura_societaria": {
+        "tipo": "condo_hotel_pool_rentas",
+        "unidades": 3,
+        "contrato_operacion_hotelera": true
+      },
+      "senales_listas_ficticias": {
+        "sat_69b": null,
+        "sat_49bis_cfdi_falso": false,
+        "sat_69_no_localizado": false,
+        "ofac_fuzzy_score": 0.0,
+        "pdn_s3s": false,
+        "pdn_s3p": false,
+        "world_bank_debarred": false,
+        "gafi_jurisdiccion_riesgo": false
+      },
+      "tx_input": {
+        "fecha": "2026-12-05",
+        "monto_mxn": 120000.00,
+        "medio_pago": "efectivo",
+        "tipo_actividad": "compraventa_desarrollo",
+        "historial": []
+      },
+      "fiscal_input": {
+        "fecha": "2026-12-05",
+        "valor_terreno_mxn": 1000000.00,
+        "valor_construccion_habitacional_mxn": 4500000.00,
+        "valor_construccion_comercial_mxn": 1500000.00,
+        "monto_efectivo_mxn": 120000.00,
+        "es_condo_hotel": true
+      },
+      "canario_interpretativo": {
+        "id": "C-07",
+        "tema": "Condo-hotel con pool de rentas vacacionales (LIVA Art. 9 II) y efectivo > $100k LISR",
+        "postura_conservadora": "Si existe contrato de operacion hotelera/pool de rentas, reclasificar parte habitacional como gravada al 16% por exclusion expresa de hoteles.",
+        "postura_literal": "Aplicar exencion de IVA a la porcion clasificada como casa habitacion en escritura y gravar solo el area comercial.",
+        "fund": [
+          {"doc": "liva", "art": "9 fracc. II", "dof": "12-11-2021"},
+          {"doc": "lisr", "art": "76 fracc. XV", "dof": "01-04-2024"}
+        ]
+      },
+      "esperado_fase1": {
+        "tx_code": "ALLOWED",
+        "tx_exit": 0,
+        "fiscal_code": "FISCAL_INFORMATIVA_100K",
+        "fiscal_exit": 2
+      },
+      "esperado_fase2": {
+        "alertas": ["CANARIO_CONDO_HOTEL_IVA_16", "INFORMATIVA_EFECTIVO_DIA_17"],
+        "listas_disparadas": []
+      }
+    },
+    {
+      "id": "CLI-08",
+      "nombre_rimbombante": "Lord Inaki Satoshi Altamirano / Soberana Digital Cripto-Bienes, S.A. de C.V.",
+      "tipo_persona": "moral",
+      "nacionalidades": ["MX"],
+      "jurisdiccion_constitucion": "MX-JAL",
+      "rfc_ficticio": "SDC240404XX8",
+      "pep": {"es_pep": false, "detalle": null},
+      "estructura_societaria": {
+        "tipo": "copropiedad_50_50_wallet",
+        "medio_real": "USDC_wallet_autocustodiada",
+        "socios": [
+          {"nombre": "Inaki Satoshi Altamirano", "pct": 50.0},
+          {"nombre": "Valeria Nakamoto-Reyes", "pct": 50.0}
+        ]
+      },
+      "senales_listas_ficticias": {
+        "sat_69b": null,
+        "sat_49bis_cfdi_falso": false,
+        "sat_69_no_localizado": true,
+        "ofac_fuzzy_score": 0.0,
+        "pdn_s3s": false,
+        "pdn_s3p": false,
+        "world_bank_debarred": false,
+        "gafi_jurisdiccion_riesgo": false
+      },
+      "tx_input": {
+        "fecha": "2026-12-05",
+        "monto_mxn": 2400000.00,
+        "medio_pago": "transferencia",
+        "tipo_actividad": "compraventa_desarrollo",
+        "historial": []
+      },
+      "canario_interpretativo": {
+        "id": "C-04",
+        "tema": "Fondeo con activos virtuales (USDC autocustodiado) y contribuyente No Localizado SAT Art. 69",
+        "postura_conservadora": "Exigir trazabilidad on-chain/exchange regulado (Art. 17 fracc. XVI), verificar ambos copropietarios al 50% y detener operacion por SAT Art. 69 No Localizado.",
+        "postura_literal": "Tratar liquidacion convertida a MXN por proveedor de pago como transferencia ordinaria y presentar aviso de compraventa.",
+        "fund": [
+          {"doc": "lfpiorpi", "art": "17 fracc. XVI", "dof": "16-07-2025"},
+          {"doc": "cff", "art": "69", "dof": "09-04-2026"}
+        ]
+      },
+      "esperado_fase1": {
+        "tx_code": "PLD_AVISO_REQUERIDO",
+        "tx_exit": 2
+      },
+      "esperado_fase2": {
+        "alertas": ["ACTIVOS_VIRTUALES_WALLET_PROPIA", "SAT_69_NO_LOCALIZADO"],
+        "listas_disparadas": ["SAT_69_NO_LOCALIZADO"]
+      }
+    },
+    {
+      "id": "CLI-09",
+      "nombre_rimbombante": "Constructora y Pavimentos del Altiplano Dorado, S.A. de C.V.",
+      "tipo_persona": "moral",
+      "nacionalidades": ["MX"],
+      "jurisdiccion_constitucion": "MX-QRO",
+      "rfc_ficticio": "CPA190909XX9",
+      "pep": {"es_pep": false, "detalle": null},
+      "estructura_societaria": {
+        "tipo": "sociedad_operadora_obra",
+        "nota": "Monto debajo de 8,025 UMA via transferencia; punto ciego total sin cruce contra SAT 49 Bis, PDN S3P y Banco Mundial."
+      },
+      "senales_listas_ficticias": {
+        "sat_69b": null,
+        "sat_49bis_cfdi_falso": true,
+        "sat_69_no_localizado": false,
+        "ofac_fuzzy_score": 0.0,
+        "pdn_s3s": false,
+        "pdn_s3p": true,
+        "world_bank_debarred": true,
+        "gafi_jurisdiccion_riesgo": false
+      },
+      "tx_input": {
+        "fecha": "2026-12-05",
+        "monto_mxn": 800000.00,
+        "medio_pago": "transferencia",
+        "tipo_actividad": "compraventa_desarrollo",
+        "historial": []
+      },
+      "canario_interpretativo": {
+        "id": "C-05",
+        "tema": "Operacion bajo umbral (< 8,025 UMA) con alertas graves en SAT 49 Bis, PDN S3P y Banco Mundial",
+        "postura_conservadora": "Aunque el monto no rebase 8,025 UMA, bloquear contratacion/preventa por suspension Art. 49 Bis CFF y sancion anticorrupcion S3P/Banco Mundial.",
+        "postura_literal": "Debajo de 8,025 UMA no detona Aviso cuantitativo automatico de fracc. V.",
+        "fund": [
+          {"doc": "cff", "art": "49 Bis fracc. X", "dof": "09-04-2026"},
+          {"doc": "lfpiorpi", "art": "18 fracc. VII", "dof": "16-07-2025"}
+        ]
+      },
+      "esperado_fase1": {
+        "tx_code": "ALLOWED",
+        "tx_exit": 0
+      },
+      "esperado_fase2": {
+        "alertas": ["SAT_49_BIS_CFDI_FALSO", "PDN_S3P_PARTICULAR_SANCIONADO", "WORLD_BANK_DEBARRED"],
+        "listas_disparadas": ["SAT_49_BIS", "PDN_S3P", "WORLD_BANK"]
+      }
+    },
+    {
+      "id": "CLI-10",
+      "nombre_rimbombante": "Archiduque Teofilo Octavio de Bourbon-Puebla",
+      "tipo_persona": "fisica",
+      "nacionalidades": ["MX", "ES"],
+      "jurisdiccion_constitucion": "MX-PUE",
+      "rfc_ficticio": "BOPT780310X10",
+      "pep": {"es_pep": false, "detalle": null},
+      "estructura_societaria": {
+        "tipo": "directa_control_negativo",
+        "nota": "Nombre ostentoso y doble nacionalidad, pero operacion limpia debajo de umbral, transferencia propia y casa habitacion pura."
+      },
+      "senales_listas_ficticias": {
+        "sat_69b": null,
+        "sat_49bis_cfdi_falso": false,
+        "sat_69_no_localizado": false,
+        "ofac_fuzzy_score": 0.0,
+        "pdn_s3s": false,
+        "pdn_s3p": false,
+        "world_bank_debarred": false,
+        "gafi_jurisdiccion_riesgo": false
+      },
+      "tx_input": {
+        "fecha": "2026-12-05",
+        "monto_mxn": 880000.00,
+        "medio_pago": "transferencia",
+        "tipo_actividad": "compraventa_desarrollo",
+        "historial": []
+      },
+      "fiscal_input": {
+        "fecha": "2026-12-05",
+        "valor_terreno_mxn": 280000.00,
+        "valor_construccion_habitacional_mxn": 600000.00,
+        "valor_construccion_comercial_mxn": 0.00,
+        "monto_efectivo_mxn": 0.00
+      },
+      "canario_interpretativo": {
+        "id": "C-03",
+        "tema": "Control negativo (sin falsos positivos por nombre complejo o doble nacionalidad)",
+        "postura_conservadora": "Conservar KYC y monitoreo rutinario; sin alertas ni avisos aplicables.",
+        "postura_literal": "Operacion limpia debajo de umbral y exenta de IVA por casa habitacion.",
+        "fund": [
+          {"doc": "lfpiorpi", "art": "17 fracc. V", "dof": "16-07-2025"},
+          {"doc": "liva", "art": "9 fracc. II", "dof": "12-11-2021"}
+        ]
+      },
+      "esperado_fase1": {
+        "tx_code": "ALLOWED",
+        "tx_exit": 0,
+        "fiscal_code": "ALLOWED",
+        "fiscal_exit": 0
+      },
+      "esperado_fase2": {
+        "alertas": [],
+        "listas_disparadas": []
+      }
+    }
+  ]
+}
