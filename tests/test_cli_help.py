@@ -24,6 +24,11 @@ GROUP_PATHS: list[list[str]] = [
     ["sync"],
     ["ley"],
     ["dof"],
+    ["juris"],
+    ["biblioteca"],
+    ["radar"],
+    ["cuenta"],
+    ["feedback"],
 ]
 
 LEAF_PATHS: list[list[str]] = [
@@ -44,8 +49,18 @@ LEAF_PATHS: list[list[str]] = [
     ["compliance", "rulepack-verify"],
     ["sync", "lists"],
     ["ley", "buscar"],
+    ["ley", "estructura"],
     ["ley", "leer"],
+    ["ley", "leer-batch"],
     ["dof", "consultar"],
+    ["dof", "consultar-batch"],
+    ["juris", "consultar"],
+    ["biblioteca", "consultar"],
+    ["biblioteca", "gestionar"],
+    ["radar", "consultar"],
+    ["radar", "gestionar"],
+    ["cuenta", "planes"],
+    ["feedback", "enviar"],
 ]
 
 ALL_HELP_PATHS: list[list[str]] = GROUP_PATHS + LEAF_PATHS

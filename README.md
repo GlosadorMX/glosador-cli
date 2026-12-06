@@ -54,11 +54,11 @@ glosador --profile despacho_a compliance check-crm --input examples/crm_clientes
 ## 2. Arquitectura y reglas de salida para agentes
 
 1. **Capa local (`glosador compliance ...`)**: usa paquetes de reglas autocontenidos (`src/lex_core/rulepacks/inmobiliario-mx/2026.12.01/`) con parámetros (`UMA 2026` = `$117.31 MXN`, umbral `8,025 UMA` = `$941,412.75 MXN`), vigencia bitemporal (`[vigencia_inicio, vigencia_fin)`), artículos congelados en `corpus/` con verificación `SHA-256` e índices de listas en `watchlists/`.
-2. **Capa abierta (`glosador ley ...`, `glosador dof ...`, `glosador sync ...`)**: única capa que usa red (`httpx` cargado bajo demanda); `ley` y `dof` requieren `GLOSADOR_API_KEY` (variable de entorno o `.env`).
+2. **Capa abierta (`glosador ley | dof | juris | biblioteca | radar | cuenta | feedback`, `sync`)**: única capa que usa red (`httpx` cargado bajo demanda) hacia `https://mcp.glosador.com.mx/mcp` mediante `GLOSADOR_API_KEY` (entorno o `.env`). Podan campos pesados (`embedding_v1`, `raw_json`, texto de 119 KB en índice), reintentan `1` vez solo en lecturas transitorias (`0` en escrituras) y permiten `--raw` si se requiere el JSON íntegro del servidor.
 3. **Ayuda, formato y recorte de contexto**:
-   - Todo comando y subcomando soporta `-h` y `--help` con descripción, opciones, ejemplos y códigos de salida; invocar `glosador` o un grupo (`profile`, `compliance`, `sync`, `ley`, `dof`) sin subcomando imprime su ayuda con salida `0`.
+   - Todo comando y subcomando soporta `-h` y `--help` con descripción, opciones, ejemplos y códigos de salida; invocar `glosador` o cualquier grupo (`profile`, `compliance`, `sync`, `ley`, `dof`, `juris`, `biblioteca`, `radar`, `cuenta`, `feedback`) sin subcomando imprime su ayuda con salida `0`.
    - Fuera de TTY emite `json-min` en una sola línea sin códigos ANSI; en TTY emite `json` legible.
-   - Banderas transversales: `--profile <nombre>` (sobreescribe `GLOSADOR_PROFILE` y perfil activo), `--format json-min|json`, `--fields k1,k2`, `--limit N`, `--out archivo.json` (guarda el dictamen completo en disco y devuelve recibo compacto en `stdout`), `--rulepack <ruta>` e `--input -` para leer desde `stdin`.
+   - Banderas transversales: `--profile <nombre>` (sobreescribe `GLOSADOR_PROFILE` y perfil activo), `--format json-min|json`, `--fields k1,k2`, `--limit N`, `--out archivo.json` (guarda el dictamen completo en disco y devuelve recibo compacto en `stdout`), `--raw` (en comandos remotos), `--rulepack <ruta>` e `--input -` para leer desde `stdin`.
 
 Para la arquitectura técnica detallada basada en el código fuente, consulta [`docs/ARQUITECTURA.md`](./docs/ARQUITECTURA.md).
 
@@ -101,14 +101,36 @@ glosador sync lists --source <ruta_o_url> [--sha256 <hash>]
 
 Copia (desde ruta local) o descarga (desde URL HTTPS) y verifica por `SHA-256` el corte firmado `glosador.watchlist_snapshot.v1` generado por el proyecto separado `glosador-listas` (SAT, OFAC, ONU, PDN y Banco Mundial) para dejarlo listo en local (por defecto `~/.glosador/watchlists/latest.json`, configurable con `--dest`) sin exponer PII de tus clientes al exterior.
 
-### Consulta abierta (requiere `GLOSADOR_API_KEY`)
+### Búsqueda e investigación jurídica en Glosador (MCP, requiere `GLOSADOR_API_KEY`)
 
-Para investigar normas fuera de `corpus/`:
+Cubre las **12 herramientas** publicadas por `https://mcp.glosador.com.mx/mcp`:
 
 ```bash
+# Legislación (búsqueda, índice estructural compacto, lectura puntual y lote de hasta 30)
 glosador ley buscar "LFPIORPI" --limit 5
+glosador ley estructura lfpiorpi
 glosador ley leer lfpiorpi --art 32 --fraccion I
+glosador ley leer-batch lfpiorpi:32 cff:69-B:I
+
+# Diario Oficial de la Federación
 glosador dof consultar "UMA 2026" --fecha 2026-01-01..2026-12-31
+glosador dof consultar --pub-id gJ2kbEkqt5vBvmBiebg --completo
+glosador dof consultar-batch --input lote_dof.json
+
+# Jurisprudencia y tesis aisladas del SJF
+glosador juris consultar "beneficiario controlador" --limit 5
+glosador juris consultar --registro 2032415
+glosador juris consultar --doc cff --art 69-B
+
+# Biblioteca privada y Radar Legal (escrituras requieren scope mcp.write)
+glosador biblioteca consultar --recurso carpetas
+glosador biblioteca gestionar crear_carpeta --carpeta "Amparo" --dry-run
+glosador radar consultar --solo-no-vistas
+glosador radar gestionar crear --nombre "UMA SHCP" --autoridad SHCP --palabra-clave "UMA"
+
+# Planes, cuotas y reportes de calidad
+glosador cuenta planes
+glosador feedback enviar missing_result --tool ley_buscar --query "NMX-R-025"
 ```
 
 ---

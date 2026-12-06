@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -13,8 +14,49 @@ import httpx
 from glosador_cli import __version__
 
 DEFAULT_MCP_URL = "https://mcp.glosador.com.mx/mcp"
+DEFAULT_MCP_TIMEOUT = 30.0
+BATCH_MCP_TIMEOUT = 45.0
 PROTOCOL_VERSION = "2025-06-18"
 _REDACT_RE = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+")
+
+_AUTH_STATUSES = frozenset(
+    {
+        "daily_quota_exceeded",
+        "burst_limited",
+        "rate_limited",
+        "unresolved_rate_limited",
+        "scope_insufficient",
+        "insufficient_scope",
+        "plan_required",
+        "upgrade_required",
+        "unauthorized",
+        "forbidden",
+    }
+)
+_TRANSIENT_STATUSES = frozenset(
+    {
+        "upstream_error",
+        "query_timeout",
+        "service_updating",
+        "unresolved_timeout",
+        "unresolved_service",
+    }
+)
+_SERVER_ERROR_STATUSES = _TRANSIENT_STATUSES | {"error"}
+
+
+def _resolve_timeout(timeout: float | None) -> float:
+    if timeout is not None:
+        return timeout
+    raw = os.getenv("GLOSADOR_MCP_TIMEOUT", "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return DEFAULT_MCP_TIMEOUT
 
 
 def _read_dotenv_key(env_var: str = "GLOSADOR_API_KEY") -> str:
@@ -34,11 +76,15 @@ def _read_dotenv_key(env_var: str = "GLOSADOR_API_KEY") -> str:
 
 
 class AuthError(Exception):
-    """Fallo de autenticacion o plan en Glosador (ExitCode 5)."""
+    """Fallo de autenticacion, scope o cuota de plan en Glosador (ExitCode 5)."""
 
 
 class SourceUnverifiableError(Exception):
-    """Fuente no verificable, error de red o documento no citable (ExitCode 6)."""
+    """Fuente no verificable, error de red/timeout o unidad no citable (ExitCode 6)."""
+
+    def __init__(self, message: str, *, transient: bool = False) -> None:
+        super().__init__(message)
+        self.transient = transient
 
 
 def _redact(text: str) -> str:
@@ -79,6 +125,28 @@ def _parse_mcp_body(response: httpx.Response) -> dict[str, Any]:
     return parsed
 
 
+def _looks_like_auth_or_quota(status: str, msg: str) -> bool:
+    if status in _AUTH_STATUSES:
+        return True
+    low = msg.casefold()
+    return any(
+        tok in low
+        for tok in (
+            "mcp.write",
+            "insufficient_scope",
+            "scope_insufficient",
+            "daily_quota_exceeded",
+            "quota exceeded",
+            "cuota diaria",
+            "plan requerido",
+            "requiere plan",
+            "requires tier",
+            "unauthorized",
+            "forbidden",
+        )
+    )
+
+
 def _unwrap_tool_result(message: dict[str, Any]) -> dict[str, Any]:
     if isinstance(message.get("error"), dict):
         err_msg = str(message["error"].get("message") or message["error"])
@@ -113,9 +181,18 @@ def _unwrap_tool_result(message: dict[str, Any]) -> dict[str, Any]:
             break
         payload = nested
 
-    if result.get("isError"):
-        msg = str(payload.get("error") or payload.get("message") or "Error en tool MCP")
-        raise SourceUnverifiableError(_redact(msg))
+    meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+    status = str(payload.get("status") or meta.get("status") or "").strip().casefold()
+    err_detail = str(
+        payload.get("error") or payload.get("message") or meta.get("message") or "Error en tool MCP"
+    )
+    if _looks_like_auth_or_quota(status, err_detail if (result.get("isError") or status) else ""):
+        raise AuthError(_redact(err_detail))
+    if result.get("isError") or status in _SERVER_ERROR_STATUSES:
+        raise SourceUnverifiableError(
+            _redact(err_detail),
+            transient=status in _TRANSIENT_STATUSES,
+        )
     return payload
 
 
@@ -126,7 +203,7 @@ class GlosadorMcpClient:
         self,
         api_key: str | None = None,
         endpoint: str | None = None,
-        timeout: float = 20.0,
+        timeout: float | None = None,
         transport: httpx.BaseTransport | None = None,
         *,
         api_key_env: str = "GLOSADOR_API_KEY",
@@ -143,8 +220,9 @@ class GlosadorMcpClient:
             endpoint or os.getenv("GLOSADOR_MCP_URL") or DEFAULT_MCP_URL
         ).strip()
         self.session_id: str | None = None
+        self._initialized = False
         self._request_id = 0
-        self._client = httpx.Client(timeout=timeout, transport=transport)
+        self._client = httpx.Client(timeout=_resolve_timeout(timeout), transport=transport)
 
     def __enter__(self) -> GlosadorMcpClient:
         return self
@@ -167,6 +245,8 @@ class GlosadorMcpClient:
 
         try:
             resp = self._client.post(self.endpoint, json=body, headers=headers)
+        except (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError) as exc:
+            raise SourceUnverifiableError(_redact(f"Error de red/timeout MCP: {exc}"), transient=True) from exc
         except httpx.HTTPError as exc:
             raise SourceUnverifiableError(_redact(f"Error de red MCP: {exc}")) from exc
 
@@ -176,6 +256,13 @@ class GlosadorMcpClient:
 
         if resp.status_code in (401, 403):
             raise AuthError(_redact(f"Acceso denegado en Glosador (HTTP {resp.status_code})."))
+        if resp.status_code == 429:
+            raise AuthError(_redact("Limite de tasa o cuota excedido en Glosador (HTTP 429)."))
+        if resp.status_code in (502, 503, 504):
+            raise SourceUnverifiableError(
+                _redact(f"Servidor MCP temporalmente no disponible (HTTP {resp.status_code})."),
+                transient=True,
+            )
         if resp.status_code >= 400:
             raise SourceUnverifiableError(
                 _redact(f"Error en servidor MCP (HTTP {resp.status_code}).")
@@ -204,20 +291,39 @@ class GlosadorMcpClient:
             {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
             notification=True,
         )
+        self._initialized = True
 
-    def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        if self._request_id == 0:
-            self.initialize()
-        self._request_id += 1
-        msg = self._post(
-            {
-                "jsonrpc": "2.0",
-                "id": self._request_id,
-                "method": "tools/call",
-                "params": {"name": name, "arguments": _omit_empty(arguments)},
-            }
-        )
-        return _unwrap_tool_result(msg)
+    def call_tool(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        read_only: bool = True,
+        retries: int = 1,
+        retry_delay: float = 0.4,
+    ) -> dict[str, Any]:
+        attempts = (1 + max(retries, 0)) if read_only else 1
+        for attempt in range(attempts):
+            try:
+                if not self._initialized:
+                    self.initialize()
+                self._request_id += 1
+                msg = self._post(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": self._request_id,
+                        "method": "tools/call",
+                        "params": {"name": name, "arguments": _omit_empty(arguments)},
+                    }
+                )
+                return _unwrap_tool_result(msg)
+            except SourceUnverifiableError as exc:
+                if read_only and exc.transient and attempt + 1 < attempts:
+                    if retry_delay > 0:
+                        time.sleep(retry_delay)
+                    continue
+                raise
+        raise SourceUnverifiableError("Fallo inesperado tras reintentos MCP.")
 
 
 def _unwrap_data(raw: dict[str, Any]) -> dict[str, Any]:
@@ -264,7 +370,95 @@ def normalize_ley_leer(raw: dict[str, Any]) -> dict[str, Any]:
     }
     if d.get("matched_subsection"):
         out["sub"] = d["matched_subsection"]
+    if d.get("extracto"):
+        out["extracto"] = d["extracto"]
     return out
+
+
+def normalize_ley_estructura(raw: dict[str, Any]) -> dict[str, Any]:
+    """Compacta la estructura completa de una ley evitando volcar ~119 KB."""
+    d = _unwrap_data(raw)
+    if d.get("citable") is False:
+        raise SourceUnverifiableError("Instrumento marcado como no citable por Glosador.")
+    sections = d.get("sections") if isinstance(d.get("sections"), list) else []
+    doc_id = d.get("documento_id") or d.get("doc_id_canonico") or d.get("id")
+    if not doc_id and not sections:
+        raise SourceUnverifiableError("Glosador no devolvio estructura verificable para el documento.")
+    items: list[dict[str, Any]] = []
+    for sec in sections:
+        if not isinstance(sec, dict):
+            continue
+        items.append(
+            _omit_empty(
+                {
+                    "id": sec.get("id") or sec.get("section_id"),
+                    "tipo": sec.get("tipo") or sec.get("kind"),
+                    "titulo": sec.get("titulo") or sec.get("nombre") or sec.get("title"),
+                    "rango": sec.get("rango") or sec.get("range"),
+                    "arts": sec.get("total_articulos") or sec.get("articulos_count"),
+                }
+            )
+        )
+    return {
+        "ok": True,
+        "doc": doc_id,
+        "nom": d.get("documento") or d.get("nombre") or d.get("title"),
+        "tipo": d.get("tipo"),
+        "dof": d.get("ultima_reforma") or d.get("dof_ultima_reforma"),
+        "arts": d.get("total_articulos"),
+        "transitorios": d.get("total_transitorios"),
+        "citable": bool(d.get("citable", True)),
+        "url": d.get("authority_url") or d.get("glosador_url"),
+        "total_sections": len(items),
+        "items": items,
+    }
+
+
+def normalize_ley_leer_batch(raw: dict[str, Any]) -> dict[str, Any]:
+    """Normaliza resultados parciales de ley_leer_batch sin abortar por fallos individuales."""
+    results = raw.get("results") if isinstance(raw.get("results"), list) else []
+    items: list[dict[str, Any]] = []
+    exitosas = 0
+    fallidas = 0
+    for idx, entry in enumerate(results):
+        if not isinstance(entry, dict):
+            continue
+        consulta = entry.get("consulta") if isinstance(entry.get("consulta"), dict) else {}
+        if not entry.get("ok"):
+            fallidas += 1
+            items.append(
+                {
+                    "index": entry.get("index", idx),
+                    "ok": False,
+                    "consulta": consulta,
+                    "error": str(entry.get("error") or "Error en unidad"),
+                }
+            )
+            continue
+        inner = entry.get("resultado") if isinstance(entry.get("resultado"), dict) else {}
+        try:
+            norm = normalize_ley_leer(inner)
+            exitosas += 1
+            items.append({"index": entry.get("index", idx), "consulta": consulta, **norm})
+        except SourceUnverifiableError as exc:
+            fallidas += 1
+            items.append(
+                {
+                    "index": entry.get("index", idx),
+                    "ok": False,
+                    "consulta": consulta,
+                    "error": str(exc),
+                }
+            )
+
+    return {
+        "ok": exitosas > 0 or len(items) == 0,
+        "total": raw.get("total", len(items)),
+        "exitosas": raw.get("exitosas", exitosas),
+        "fallidas": raw.get("fallidas", fallidas),
+        "complete": raw.get("complete", fallidas == 0),
+        "items": items,
+    }
 
 
 def normalize_dof_consultar(raw: dict[str, Any]) -> dict[str, Any]:
@@ -284,12 +478,15 @@ def normalize_dof_consultar(raw: dict[str, Any]) -> dict[str, Any]:
             for r in results
             if isinstance(r, dict)
         ]
-        return {"ok": True, "total": d.get("total", len(items)), "items": items}
+        out: dict[str, Any] = {"ok": True, "total": d.get("total", len(items)), "items": items}
+        if "truncated" in d:
+            out["truncated"] = bool(d["truncated"])
+        return out
 
     texto = d.get("texto") or d.get("content") or d.get("extracto")
     if not texto and not d.get("public_id") and not d.get("id"):
         raise SourceUnverifiableError("Respuesta DOF sin resultados ni publicacion verificable.")
-    out: dict[str, Any] = {
+    out = {
         "ok": True,
         "id": d.get("public_id") or str(d.get("id") or ""),
         "fecha": d.get("fecha"),
@@ -300,3 +497,237 @@ def normalize_dof_consultar(raw: dict[str, Any]) -> dict[str, Any]:
     if texto:
         out["txt"] = texto
     return out
+
+
+def normalize_dof_consultar_batch(raw: dict[str, Any]) -> dict[str, Any]:
+    """Normaliza resultados por consulta de dof_consultar_batch."""
+    results = raw.get("results") if isinstance(raw.get("results"), list) else []
+    items: list[dict[str, Any]] = []
+    exitosas = 0
+    fallidas = 0
+    for idx, entry in enumerate(results):
+        if not isinstance(entry, dict):
+            continue
+        consulta = entry.get("consulta") if isinstance(entry.get("consulta"), dict) else {}
+        if not entry.get("ok"):
+            fallidas += 1
+            items.append(
+                {
+                    "index": entry.get("index", idx),
+                    "ok": False,
+                    "consulta": consulta,
+                    "error": str(entry.get("error") or "Error en consulta DOF"),
+                }
+            )
+            continue
+        inner = entry.get("resultado") if isinstance(entry.get("resultado"), dict) else {}
+        try:
+            norm = normalize_dof_consultar(inner)
+            exitosas += 1
+            items.append({"index": entry.get("index", idx), "consulta": consulta, **norm})
+        except SourceUnverifiableError as exc:
+            fallidas += 1
+            items.append(
+                {
+                    "index": entry.get("index", idx),
+                    "ok": False,
+                    "consulta": consulta,
+                    "error": str(exc),
+                }
+            )
+    return {
+        "ok": exitosas > 0 or len(items) == 0,
+        "total": raw.get("total", len(items)),
+        "exitosas": raw.get("exitosas", exitosas),
+        "fallidas": raw.get("fallidas", fallidas),
+        "items": items,
+    }
+
+
+def normalize_jurisprudencia_consultar(raw: dict[str, Any]) -> dict[str, Any]:
+    """Normaliza busqueda o lectura de tesis SJF podando vectores/raw_json."""
+    d = _unwrap_data(raw)
+    results = d.get("results")
+    if isinstance(results, list):
+        items = [
+            _omit_empty(
+                {
+                    "registro": r.get("registro_digital") or r.get("id"),
+                    "clave": r.get("clave"),
+                    "tipo": r.get("tipo"),
+                    "rubro": r.get("rubro"),
+                    "materia": r.get("materia"),
+                    "epoca": r.get("epoca"),
+                    "instancia": r.get("instancia"),
+                    "fecha": r.get("fecha_publicacion"),
+                    "snippet": r.get("snippet"),
+                    "citable": r.get("citable"),
+                    "url": r.get("glosador_url") or r.get("authority_url"),
+                }
+            )
+            for r in results
+            if isinstance(r, dict)
+        ]
+        out: dict[str, Any] = {
+            "ok": True,
+            "total": d.get("total", len(items)),
+            "match_total": d.get("match_total"),
+            "truncated": bool(d.get("truncated", False)),
+            "epoca_default": d.get("epoca_default"),
+            "items": items,
+        }
+        if d.get("truncated") and d.get("nota_truncado"):
+            out["nota_truncado"] = d["nota_truncado"]
+        return _omit_empty(out)
+
+    if d.get("citable") is False:
+        raise SourceUnverifiableError("Tesis marcada como no citable por Glosador.")
+    texto = d.get("texto") or ""
+    rubro = d.get("rubro") or ""
+    if not str(texto).strip() and not str(rubro).strip():
+        raise SourceUnverifiableError("Glosador no devolvio tesis verificable.")
+    return _omit_empty(
+        {
+            "ok": True,
+            "registro": d.get("registro_digital") or d.get("id"),
+            "clave": d.get("clave"),
+            "tipo": d.get("tipo"),
+            "rubro": rubro,
+            "subtitulo": d.get("subtitulo"),
+            "materia": d.get("materia"),
+            "epoca": d.get("epoca"),
+            "instancia": d.get("instancia"),
+            "organo": d.get("organo_jurisdiccional"),
+            "circuito": d.get("circuito"),
+            "fuente": d.get("fuente"),
+            "fecha": d.get("fecha_publicacion"),
+            "citable": bool(d.get("citable", True)),
+            "url": d.get("glosador_url") or d.get("authority_url"),
+            "txt": texto,
+            "precedentes": d.get("precedentes"),
+        }
+    )
+
+
+def normalize_biblioteca_consultar(raw: dict[str, Any]) -> dict[str, Any]:
+    """Normaliza vistas de lectura de la biblioteca privada."""
+    d = _unwrap_data(raw)
+    recurso = d.get("recurso")
+    if isinstance(d.get("carpetas"), list):
+        items = [
+            _omit_empty(
+                {
+                    "id": c.get("id"),
+                    "parent_id": c.get("parent_id"),
+                    "nombre": c.get("nombre"),
+                    "tipo": c.get("tipo"),
+                    "icono": c.get("icono"),
+                    "descripcion": c.get("descripcion"),
+                    "contenido": c.get("contenido"),
+                }
+            )
+            for c in d["carpetas"]
+            if isinstance(c, dict)
+        ]
+        return {"ok": True, "recurso": recurso or "carpetas", "total": len(items), "items": items}
+    if isinstance(d.get("documentos"), list):
+        out: dict[str, Any] = {
+            "ok": True,
+            "recurso": recurso or "carpeta",
+            "carpeta": d.get("carpeta"),
+            "total": d.get("total", len(d["documentos"])),
+            "items": d["documentos"],
+        }
+        if isinstance(d.get("notas"), list):
+            out["notas"] = d["notas"]
+        return _omit_empty(out)
+    if isinstance(d.get("notas"), list):
+        return {
+            "ok": True,
+            "recurso": recurso or "notas",
+            "total": d.get("total", len(d["notas"])),
+            "items": d["notas"],
+        }
+    if isinstance(d.get("fundamentos"), list):
+        return {
+            "ok": True,
+            "recurso": recurso or "vigencia",
+            "total": d.get("total", len(d["fundamentos"])),
+            "items": d["fundamentos"],
+        }
+    return {"ok": True, **d}
+
+
+def normalize_biblioteca_gestionar(raw: dict[str, Any]) -> dict[str, Any]:
+    """Normaliza el resultado de escritura o dry_run en biblioteca_gestionar."""
+    return {"ok": True, **_unwrap_data(raw)}
+
+
+def normalize_radar_consultar(raw: dict[str, Any]) -> dict[str, Any]:
+    """Normaliza reglas y coincidencias de Radar Legal."""
+    d = _unwrap_data(raw)
+    rules = [
+        _omit_empty(
+            {
+                "id": r.get("id"),
+                "name": r.get("name"),
+                "is_active": bool(r.get("is_active", 1)),
+                "priority": r.get("priority"),
+                "keyword": r.get("keyword_filter"),
+                "entity": r.get("entity_filter"),
+                "tipo": r.get("tipo_filter"),
+                "seccion": r.get("seccion_filter"),
+            }
+        )
+        for r in (d.get("rules") or [])
+        if isinstance(r, dict)
+    ]
+    matches = list(d.get("matches") or [])
+    return {
+        "ok": True,
+        "unread_count": d.get("unread_count", 0),
+        "rules_count": len(rules),
+        "rules": rules,
+        "total": len(matches),
+        "items": matches,
+    }
+
+
+def normalize_radar_gestionar(raw: dict[str, Any]) -> dict[str, Any]:
+    """Normaliza confirmacion de radar_gestionar."""
+    return {"ok": True, **_unwrap_data(raw)}
+
+
+def normalize_cuenta_planes(raw: dict[str, Any]) -> dict[str, Any]:
+    """Compacta la lista de planes disponibles en Glosador."""
+    d = _unwrap_data(raw)
+    plans = [
+        _omit_empty(
+            {
+                "id": p.get("id"),
+                "name": p.get("name"),
+                "price_mxn": p.get("price_mxn"),
+                "consultas_per_period": p.get("consultas_per_period"),
+                "quota_period": p.get("quota_period"),
+                "calls_per_consulta": p.get("calls_per_consulta"),
+                "plans_url": p.get("plans_url"),
+            }
+        )
+        for p in (d.get("plans") or [])
+        if isinstance(p, dict)
+    ]
+    return _omit_empty(
+        {
+            "ok": True,
+            "currency": d.get("currency"),
+            "tax_included": d.get("tax_included"),
+            "plans_url": d.get("plans_url"),
+            "total": len(plans),
+            "items": plans,
+        }
+    )
+
+
+def normalize_feedback(raw: dict[str, Any]) -> dict[str, Any]:
+    """Normaliza la confirmacion de feedback."""
+    return {"ok": True, **_unwrap_data(raw)}

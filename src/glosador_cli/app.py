@@ -18,6 +18,7 @@ click_exceptions = typer._click.exceptions
 
 from glosador_cli import __version__
 from glosador_cli.contract import ExitCode, emit, emit_error, ensure_utf8_stdio
+from glosador_cli.mcp_commands import mcp_command_schemas, register_mcp_commands
 from glosador_cli.profiles import (
     DEFAULT_MCP_URL,
     UserProfile,
@@ -127,16 +128,16 @@ _TYPER_KW: dict[str, Any] = {
 
 app = typer.Typer(
     help=(
-        "CLI compacto de Glosador para agentes de IA y compliance local.\n\n"
+        "CLI compacto de Glosador para agentes de IA, busqueda juridica y compliance local.\n\n"
         "Fuera de TTY emite JSON en una linea (--format json-min) sin codigos ANSI. "
         "El vertical `compliance` corre 100% en local sin red ni envio de PII."
     ),
     epilog=_epilog([
-        "glosador doctor",
-        "glosador schema",
-        "glosador profile init despacho_a --watchlists-mode auto",
-        "glosador compliance check-tx --input examples/tx_apartado.json",
+        'glosador ley buscar "LFPIORPI" --limit 5',
         "glosador ley leer lfpiorpi --art 32 --fraccion I",
+        'glosador dof consultar "UMA 2026" --limit 2',
+        'glosador juris consultar "beneficiario controlador" --limit 3',
+        "glosador doctor",
     ]),
     **_TYPER_KW,
 )
@@ -147,22 +148,6 @@ profile_app = typer.Typer(
         "glosador profile list",
         "glosador profile show",
         "glosador profile use despacho_a",
-    ]),
-    **_TYPER_KW,
-)
-ley_app = typer.Typer(
-    help="Consulta abierta de leyes vigentes en Glosador (requiere GLOSADOR_API_KEY).",
-    epilog=_epilog([
-        'glosador ley buscar "LFPIORPI" --limit 5',
-        "glosador ley leer lfpiorpi --art 32 --fraccion I",
-    ]),
-    **_TYPER_KW,
-)
-dof_app = typer.Typer(
-    help="Consulta abierta del Diario Oficial de la Federacion (requiere GLOSADOR_API_KEY).",
-    epilog=_epilog([
-        'glosador dof consultar "UMA 2026" --limit 2',
-        "glosador dof consultar --fecha 2026-08-07 --entidad SHCP",
     ]),
     **_TYPER_KW,
 )
@@ -186,8 +171,6 @@ sync_app = typer.Typer(
 )
 
 app.add_typer(profile_app, name="profile", short_help="Perfiles locales aislados por usuario.")
-app.add_typer(ley_app, name="ley", short_help="Consulta abierta de leyes (requiere API key).")
-app.add_typer(dof_app, name="dof", short_help="Consulta abierta del DOF (requiere API key).")
 app.add_typer(compliance_app, name="compliance", short_help="Motor local de compliance (0 red, 0 PII).")
 app.add_typer(sync_app, name="sync", short_help="Sincronizacion de cortes de listas publicas.")
 
@@ -200,6 +183,7 @@ class _GlobalOpts:
     out: Path | None = None
     rulepack: Path | None = None
     profile: str | None = None
+    raw: bool = False
 
 
 def _opts(ctx: typer.Context) -> _GlobalOpts:
@@ -287,9 +271,12 @@ def _root_callback(
     profile: str | None = typer.Option(
         None, "--profile", help="Perfil local a usar (sobreescribe GLOSADOR_PROFILE y active.json)."
     ),
+    raw: bool = typer.Option(
+        False, "--raw", help="Devuelve envelope crudo del servidor MCP en comandos remotos."
+    ),
 ) -> None:
     ctx.obj = _GlobalOpts(
-        fmt=format, fields=fields, limit=limit, out=out, rulepack=rulepack, profile=profile
+        fmt=format, fields=fields, limit=limit, out=out, rulepack=rulepack, profile=profile, raw=raw
     )
     if ctx.invoked_subcommand is None:
         click.echo(ctx.get_help(), nl=False)
@@ -307,6 +294,18 @@ def _profile_callback(ctx: typer.Context) -> None:
     _group_help_if_empty(ctx)
 
 
+register_mcp_commands(
+    app,
+    typer_kw=_TYPER_KW,
+    epilog_fn=_epilog,
+    group_help_fn=_group_help_if_empty,
+    opts_fn=_opts,
+    pick_fn=_pick,
+    resolve_profile_fn=_resolve_profile_or_exit,
+    resolve_fmt_fn=_resolve_fmt,
+)
+
+
 @compliance_app.callback(invoke_without_command=True)
 def _compliance_callback(ctx: typer.Context) -> None:
     _group_help_if_empty(ctx)
@@ -314,16 +313,6 @@ def _compliance_callback(ctx: typer.Context) -> None:
 
 @sync_app.callback(invoke_without_command=True)
 def _sync_callback(ctx: typer.Context) -> None:
-    _group_help_if_empty(ctx)
-
-
-@ley_app.callback(invoke_without_command=True)
-def _ley_callback(ctx: typer.Context) -> None:
-    _group_help_if_empty(ctx)
-
-
-@dof_app.callback(invoke_without_command=True)
-def _dof_callback(ctx: typer.Context) -> None:
     _group_help_if_empty(ctx)
 
 
@@ -947,196 +936,6 @@ def cmd_sync_lists(
     )
 
 
-def _call_glosador_mcp(
-    tool: str,
-    args: dict[str, Any],
-    normalizer: Any,
-    fmt: str | None,
-    *,
-    endpoint: str | None = None,
-    api_key_env: str = "GLOSADOR_API_KEY",
-) -> dict[str, Any]:
-    # Importacion diferida para que `compliance`, `profile` y `doctor` nunca carguen `httpx`.
-    from glosador_cli.mcp_client import AuthError, GlosadorMcpClient, SourceUnverifiableError
-
-    try:
-        with GlosadorMcpClient(endpoint=endpoint, api_key_env=api_key_env) as client:
-            raw = client.call_tool(tool, args)
-        return normalizer(raw)
-    except AuthError as exc:
-        emit_error("AUTH_ERROR", str(exc), ExitCode.AUTH_ERROR, fmt=fmt)
-    except SourceUnverifiableError as exc:
-        emit_error("SOURCE_UNVERIFIABLE", str(exc), ExitCode.SOURCE_UNVERIFIABLE, fmt=fmt)
-
-
-@ley_app.command(
-    "buscar",
-    short_help="Busca leyes, reglamentos y NOM en Glosador.",
-    epilog=_epilog([
-        'glosador ley buscar "LFPIORPI" --limit 2',
-        'glosador ley buscar "desarrollo urbano" --jurisdiccion Estatal --entidad Jalisco',
-    ]),
-)
-def cmd_ley_buscar(
-    ctx: typer.Context,
-    query: str = typer.Argument(..., help="Sigla, nombre de ley o concepto juridico."),
-    doc: str = typer.Option("", "--doc", help="Acota la busqueda a un documento especifico."),
-    materia: str = typer.Option("", "--materia", help="Materia tematica (ej. fiscal, laboral)."),
-    jurisdiccion: str = typer.Option("", "--jurisdiccion", help="Federal o Estatal."),
-    entidad: str = typer.Option("", "--entidad", help="Entidad federativa si aplica."),
-    limit: int | None = typer.Option(None, "--limit", help="Maximo de resultados (default 5, max 15)."),
-    format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
-    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
-    out: Path | None = typer.Option(None, "--out", help="Guarda resultado completo en disco."),
-) -> None:
-    """Busca instrumentos legislativos en el corpus vivo de Glosador."""
-    from glosador_cli.mcp_client import normalize_ley_buscar
-
-    o = _opts(ctx)
-    pre_fmt = _pick(format, o.fmt)
-    prof, _ = _resolve_profile_or_exit(o, fmt=pre_fmt)
-    resolved_fmt = _resolve_fmt(format, o, prof)
-    resolved_limit = _pick(limit, o.limit, 5)
-    payload = _call_glosador_mcp(
-        "ley_buscar",
-        {
-            "query": query,
-            "documento": doc,
-            "materia": materia,
-            "jurisdiccion": jurisdiccion,
-            "entidad": entidad,
-            "max_resultados": min(max(int(resolved_limit), 1), 15),
-        },
-        normalize_ley_buscar,
-        resolved_fmt,
-        endpoint=prof.mcp_url if prof else None,
-        api_key_env=prof.api_key_env if prof else "GLOSADOR_API_KEY",
-    )
-    emit(
-        payload,
-        exit_code=ExitCode.OK,
-        fmt=resolved_fmt,
-        fields=_pick(fields, o.fields),
-        limit=resolved_limit,
-        out=_pick(out, o.out),
-    )
-
-
-@ley_app.command(
-    "leer",
-    short_help="Lee un articulo citable exacto en Glosador.",
-    epilog=_epilog([
-        "glosador ley leer lfpiorpi --art 32 --fraccion I",
-        "glosador ley leer cff --art 69-B --fields doc,art,dof,url",
-    ]),
-)
-def cmd_ley_leer(
-    ctx: typer.Context,
-    doc_id: str = typer.Argument(..., help="Identificador del instrumento (ej. lfpiorpi, cff)."),
-    art: str = typer.Option(..., "--art", help="Articulo o transitorio a leer (requerido)."),
-    fraccion: str = typer.Option("", "--fraccion", help="Fraccion opcional (ej. I, V Bis)."),
-    inciso: str = typer.Option("", "--inciso", help="Inciso opcional (ej. a)."),
-    apartado: str = typer.Option("", "--apartado", help="Apartado opcional (ej. A)."),
-    format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
-    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
-    out: Path | None = typer.Option(None, "--out", help="Guarda resultado completo en disco."),
-) -> None:
-    """Lee un articulo citable exacto en Glosador (consulta abierta fuera de corpus/)."""
-    from glosador_cli.mcp_client import normalize_ley_leer
-
-    o = _opts(ctx)
-    pre_fmt = _pick(format, o.fmt)
-    prof, _ = _resolve_profile_or_exit(o, fmt=pre_fmt)
-    resolved_fmt = _resolve_fmt(format, o, prof)
-    payload = _call_glosador_mcp(
-        "ley_leer",
-        {
-            "documento": doc_id,
-            "articulo": art,
-            "fraccion": fraccion,
-            "inciso": inciso,
-            "apartado": apartado,
-        },
-        normalize_ley_leer,
-        resolved_fmt,
-        endpoint=prof.mcp_url if prof else None,
-        api_key_env=prof.api_key_env if prof else "GLOSADOR_API_KEY",
-    )
-    emit(
-        payload,
-        exit_code=ExitCode.OK,
-        fmt=resolved_fmt,
-        fields=_pick(fields, o.fields),
-        out=_pick(out, o.out),
-    )
-
-
-@dof_app.command(
-    "consultar",
-    short_help="Consulta publicaciones en el Diario Oficial.",
-    epilog=_epilog([
-        'glosador dof consultar "UMA 2026" --limit 2',
-        "glosador dof consultar --fecha 2026-08-07 --entidad SHCP",
-        "glosador dof consultar --pub-id gJ2kbEkqt5vBvmBiebg --completo",
-    ]),
-)
-def cmd_dof_consultar(
-    ctx: typer.Context,
-    query: str = typer.Argument("", help="Texto o instrumento a buscar (o usa --fecha/--pub-id)."),
-    fecha: str = typer.Option("", "--fecha", help="Fecha: YYYY, YYYY-MM, YYYY-MM-DD o A..B."),
-    tipo: str = typer.Option("", "--tipo", help="Tipo de publicacion (Decreto, Acuerdo, etc.)."),
-    entidad: str = typer.Option("", "--entidad", help="Dependencia o entidad emisora (ej. SHCP)."),
-    pub_id: str = typer.Option("", "--pub-id", help="ID de publicacion DOF exacta."),
-    completo: bool = typer.Option(False, "--completo", help="Solicita contenido integro."),
-    limit: int | None = typer.Option(None, "--limit", help="Maximo de resultados (default 5, max 15)."),
-    format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
-    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
-    out: Path | None = typer.Option(None, "--out", help="Guarda resultado completo en disco."),
-) -> None:
-    """Consulta publicaciones en el Diario Oficial de la Federacion."""
-    from glosador_cli.mcp_client import normalize_dof_consultar
-
-    o = _opts(ctx)
-    pre_fmt = _pick(format, o.fmt)
-    prof, _ = _resolve_profile_or_exit(o, fmt=pre_fmt)
-    resolved_fmt = _resolve_fmt(format, o, prof)
-    resolved_limit = _pick(limit, o.limit, 5)
-    if not (query.strip() or fecha.strip() or pub_id.strip()):
-        emit_error(
-            "INVALID_INPUT",
-            "Proporciona query, --fecha o --pub-id para consultar el DOF.",
-            ExitCode.INVALID_INPUT,
-            fmt=resolved_fmt,
-        )
-    args: dict[str, Any] = {
-        "query": query,
-        "fecha": fecha,
-        "tipo": tipo,
-        "entidad": entidad,
-        "publicacion_id": pub_id,
-        "max_resultados": min(max(int(resolved_limit), 1), 15),
-    }
-    if completo:
-        args["contenido"] = "completo"
-
-    payload = _call_glosador_mcp(
-        "dof_consultar",
-        args,
-        normalize_dof_consultar,
-        resolved_fmt,
-        endpoint=prof.mcp_url if prof else None,
-        api_key_env=prof.api_key_env if prof else "GLOSADOR_API_KEY",
-    )
-    emit(
-        payload,
-        exit_code=ExitCode.OK,
-        fmt=resolved_fmt,
-        fields=_pick(fields, o.fields),
-        limit=resolved_limit,
-        out=_pick(out, o.out),
-    )
-
-
 @profile_app.command(
     "init",
     short_help="Crea un perfil local aislado sin secretos.",
@@ -1624,77 +1423,7 @@ def _command_schemas() -> dict[str, dict[str, Any]]:
             },
             "exit_codes": _EXIT_CODES_DOC,
         },
-        "ley buscar": {
-            "cmd": "ley buscar",
-            "local_only": False,
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string"},
-                    "doc": {"type": "string"},
-                    "materia": {"type": "string"},
-                    "jurisdiccion": {"type": "string"},
-                    "entidad": {"type": "string"},
-                    "limit": {"type": "integer", "default": 5},
-                },
-                "required": ["query"],
-            },
-            "output_schema": {
-                "type": "object",
-                "properties": {
-                    "ok": {"type": "boolean"},
-                    "total": {"type": "integer"},
-                    "items": {"type": "array"},
-                },
-            },
-            "exit_codes": _EXIT_CODES_DOC,
-        },
-        "ley leer": {
-            "cmd": "ley leer",
-            "local_only": False,
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "doc_id": {"type": "string"},
-                    "art": {"type": "string"},
-                    "fraccion": {"type": "string"},
-                    "inciso": {"type": "string"},
-                    "apartado": {"type": "string"},
-                },
-                "required": ["doc_id", "art"],
-            },
-            "output_schema": {
-                "type": "object",
-                "properties": {
-                    "ok": {"type": "boolean"},
-                    "doc": {"type": "string"},
-                    "art": {"type": "string"},
-                    "dof": {"type": "string"},
-                    "citable": {"type": "boolean"},
-                    "url": {"type": "string"},
-                    "txt": {"type": "string"},
-                },
-            },
-            "exit_codes": _EXIT_CODES_DOC,
-        },
-        "dof consultar": {
-            "cmd": "dof consultar",
-            "local_only": False,
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string"},
-                    "fecha": {"type": "string"},
-                    "tipo": {"type": "string"},
-                    "entidad": {"type": "string"},
-                    "pub_id": {"type": "string"},
-                    "completo": {"type": "boolean", "default": False},
-                    "limit": {"type": "integer", "default": 5},
-                },
-            },
-            "output_schema": {"type": "object"},
-            "exit_codes": _EXIT_CODES_DOC,
-        },
+        **mcp_command_schemas(_EXIT_CODES_DOC),
     }
 
 

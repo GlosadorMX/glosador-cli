@@ -19,7 +19,7 @@ flowchart TB
     GRP -->|"schema [cmd]"| SCH["Descubrimiento progresivo (_command_schemas)"]
     GRP -->|"compliance ..."| LOCAL["Capa Local 100% offline (0 red, 0 httpx, 0 PII)"]
     GRP -->|"sync lists"| SYNC["Sincronizacion de snapshots (ruta local o HTTPS)"]
-    GRP -->|"ley | dof"| CLOUD["Capa Nube: mcp_client.py (httpx diferido + api_key_env)"]
+    GRP -->|"ley | dof | juris | biblioteca | radar | cuenta | feedback"| CLOUD["Capa Nube: mcp_commands.py -> mcp_client.py (httpx diferido, 1 retry solo lecturas)"]
 
     PROF -.->|"defaults + watchlists aisladas"| LOCAL
     PROF -.->|"api_key_env + mcp_url"| CLOUD
@@ -27,21 +27,21 @@ flowchart TB
     CORE --> BUNDLE["Bundle inmutable inmobiliario-mx/2026.12.01/ (params, 21 corpus/*.json, watchlists)"]
     CORE --> OUT["contract.emit(): json-min no-TTY, --fields, --limit, --out -> ExitCode 0/2/3/4/6"]
     SYNC -->|"Valida schema_version + SHA-256"| DEST["GLOSADOR_HOME/profiles/<name>/watchlists/latest.json o watchlists/latest.json"]
-    CLOUD -->|"Streamable HTTP JSON-RPC + SSE"| MCP["https://mcp.glosador.com.mx/mcp"]
-    MCP --> OUT2["Normalizadores compactos -> ExitCode 0/3/5/6"]
+    CLOUD -->|"Streamable HTTP JSON-RPC + SSE (timeout 30s/45s)"| MCP["https://mcp.glosador.com.mx/mcp"]
+    MCP --> OUT2["Normalizadores compactos (poda vectores/raw_json o --raw) -> ExitCode 0/3/5/6"]
 ```
 
 ---
 
 ## 2. Inventario real de comandos y módulos
 
-Raíz (`glosador`), 5 grupos (`profile`, `compliance`, `sync`, `ley`, `dof`) y 19 subcomandos implementados en [src/glosador_cli/app.py](../src/glosador_cli/app.py):
+Raíz (`glosador`), 10 grupos (`profile`, `compliance`, `sync`, `ley`, `dof`, `juris`, `biblioteca`, `radar`, `cuenta`, `feedback`) y 29 comandos hoja (`doctor`, `schema` + 27 subcomandos) implementados en [src/glosador_cli/app.py](../src/glosador_cli/app.py) y [src/glosador_cli/mcp_commands.py](../src/glosador_cli/mcp_commands.py):
 
 | Comando CLI | Red / API Key | Función CLI | Motor / Módulo destino |
 | :--- | :--- | :--- | :--- |
 | `glosador` / `-V` / `--version` | No / No | `_root_callback`, `_version_callback` | `glosador_cli.__version__`, `DEFAULT_VERSION` |
 | `glosador doctor` | No / No | `cmd_doctor` | `profiles.py` + `verify_rulepack_bundle` + `check_api_key_configured` |
-| `glosador schema [cmd...]` | No / No | `cmd_schema` | `_command_schemas()` + `.model_json_schema()` |
+| `glosador schema [cmd...]` | No / No | `cmd_schema` | `_command_schemas()` + `mcp_command_schemas()` |
 | `glosador profile init\|list\|show\|use` | No / No | `cmd_profile_*` | `glosador_cli.profiles` (`UserProfile`, `GLOSADOR_HOME`) |
 | `glosador compliance check-tx` | No / No | `cmd_check_tx` | `lex_core.compliance.check_tx` (`TxInput`) |
 | `glosador compliance check-fiscal` | No / No | `cmd_check_fiscal` | `lex_core.compliance.check_fiscal` (`FiscalInput`) |
@@ -53,11 +53,16 @@ Raíz (`glosador`), 5 grupos (`profile`, `compliance`, `sync`, `ley`, `dof`) y 1
 | `glosador compliance check-privacidad` | No / No | `cmd_check_privacidad` | `lex_core.nom247_privacidad.check_privacidad` (`PrivacidadInput`) |
 | `glosador compliance rulepack-verify` | No / No | `cmd_rulepack_verify` | `lex_core.rulepack.verify_rulepack_bundle` |
 | `glosador sync lists` | Solo si `--source` es `http(s)://` | `cmd_sync_lists` | Lectura local o `httpx.get` + validación `SHA-256` |
-| `glosador ley buscar` | Sí / Sí | `cmd_ley_buscar` | `mcp_client.GlosadorMcpClient` + `normalize_ley_buscar` |
-| `glosador ley leer` | Sí / Sí | `cmd_ley_leer` | `mcp_client.GlosadorMcpClient` + `normalize_ley_leer` |
-| `glosador dof consultar` | Sí / Sí | `cmd_dof_consultar` | `mcp_client.GlosadorMcpClient` + `normalize_dof_consultar` |
+| `glosador ley buscar\|estructura\|leer\|leer-batch` | Sí / Sí | `mcp_commands.py` | `mcp_client.GlosadorMcpClient` + `normalize_ley_*` |
+| `glosador dof consultar\|consultar-batch` | Sí / Sí | `mcp_commands.py` | `mcp_client.GlosadorMcpClient` + `normalize_dof_*` |
+| `glosador juris consultar` | Sí / Sí | `cmd_juris_consultar` | `mcp_client.GlosadorMcpClient` + `normalize_jurisprudencia_consultar` |
+| `glosador biblioteca consultar\|gestionar` | Sí / Sí (`mcp.write` en `gestionar`) | `cmd_biblioteca_*` | `mcp_client.GlosadorMcpClient` + `normalize_biblioteca_*` |
+| `glosador radar consultar\|gestionar` | Sí / Sí (`mcp.write` en `gestionar`) | `cmd_radar_*` | `mcp_client.GlosadorMcpClient` + `normalize_radar_*` |
+| `glosador cuenta planes` | Sí / Sí | `cmd_cuenta_planes` | `mcp_client.GlosadorMcpClient` + `normalize_cuenta_planes` |
+| `glosador feedback enviar` | Sí / Sí | `cmd_feedback_enviar` | `mcp_client.GlosadorMcpClient` + `normalize_feedback` |
 
 Módulos complementarios:
+- [src/glosador_cli/mcp_client.py](../src/glosador_cli/mcp_client.py): cliente MCP Streamable HTTP (`30s` / `45s` batch), `1` reintento ante fallos transitorios solo en `read_only=True` (`0` en escrituras), mapeo de cuota/`scope` a `AuthError` (`5`) vs. red/unidad no citable a `SourceUnverifiableError` (`6`), y normalizadores que podan `embedding_v1`, `search_vector`, `rubro_vector` y `raw_json`.
 - [src/glosador_cli/profiles.py](../src/glosador_cli/profiles.py): `UserProfile`, `GLOSADOR_HOME`, validación anti-*traversal* (`^[a-z0-9][a-z0-9_-]{0,31}$`), aislamiento por perfil y rechazo estricto de secretos literales en `api_key_env`.
 - [src/glosador_cli/contract.py](../src/glosador_cli/contract.py): `ExitCode`, `ensure_utf8_stdio`, `resolve_format`, `apply_fields_and_limit`, `emit`, `emit_error`.
 - [src/lex_core/models.py](../src/lex_core/models.py): modelos Pydantic v2 (`Decimal` para montos y participaciones), `Dictamen`, `InterpretiveFork`, `CorpusEntry`, `WatchlistMatch`.
@@ -109,7 +114,7 @@ El bundle activo vive embebido en `src/lex_core/rulepacks/inmobiliario-mx/2026.1
 
 - **Formato**: fuera de TTY, `resolve_format()` selecciona `json-min` (una línea compacta UTF-8 sin ANSI); en TTY selecciona `json` indentado. `--format` inválido retorna JSON `INVALID_INPUT` con exit `3`.
 - **Recorte de contexto**: `--fields` filtra llaves top-level, `--limit` recorta `items[]`, y `--out` guarda el JSON completo en disco emitiendo un recibo corto en `stdout`.
-- **Ayuda y errores de uso**: raíz, los 5 grupos (`profile`, `compliance`, `sync`, `ley`, `dof`) y los 19 subcomandos soportan `-h` y `--help` con ejemplos y códigos de salida. Invocar raíz o grupo sin subcomando imprime su ayuda y sale con `0`. `_GlosadorGroup.main()` intercepta `click_exceptions.UsageError` y fuerza salida `3` para evitar colisión con `ExitCode.ALERT` (`2`).
+- **Ayuda y errores de uso**: raíz, los 10 grupos (`profile`, `compliance`, `sync`, `ley`, `dof`, `juris`, `biblioteca`, `radar`, `cuenta`, `feedback`) y los 29 comandos hoja soportan `-h` y `--help` con ejemplos y códigos de salida. Invocar raíz o grupo sin subcomando imprime su ayuda y sale con `0`. `_GlosadorGroup.main()` intercepta `click_exceptions.UsageError` y fuerza salida `3` para evitar colisión con `ExitCode.ALERT` (`2`).
 - **Exit codes**: `0` (`OK`), `2` (`ALERT`: `WARN`/`BLOCK`), `3` (`INVALID_INPUT`), `4` (`RULEPACK_STALE`), `5` (`AUTH_ERROR`), `6` (`SOURCE_UNVERIFIABLE`).
 
 ---
@@ -119,7 +124,8 @@ El bundle activo vive embebido en `src/lex_core/rulepacks/inmobiliario-mx/2026.1
 - **Suite de pruebas (`tests/`)**:
   - `test_lex_core.py`: límites exactos de UMA (`8,024.99` vs `8,025.00`), ventana móvil 6M, tope efectivo Art. 32 / V Bis, prorrateo IVA y rulepack vencido.
   - `test_cli_contract.py`: `json-min` sin ANSI, `--fields`, `--out`, `schema` y códigos `0/2/3/4/5`.
-  - `test_cli_help.py`: `-h` y `--help` sin truncamiento en raíz, 5 grupos y 19 subcomandos, invocación vacía (`0`), errores de uso (`3`, nunca `2`), `--format` inválido (`3`) y `--stance` en `check-fiscal`.
+  - `test_cli_help.py`: `-h` y `--help` sin truncamiento en raíz, 10 grupos y 29 comandos hoja, invocación vacía (`0`), errores de uso (`3`, nunca `2`), `--format` inválido (`3`) y `--stance` en `check-fiscal`.
+  - `test_mcp_commands.py`: cobertura de las 12 herramientas MCP, reintento en lectura vs. `0` en escritura, poda de vectores/bloats, `--raw`, clasificación `5`/`6` y validaciones de uso (`3`).
   - `test_profiles_and_doctor.py`: ciclo `profile init/list/show/use`, modo *zero-config*, rechazo de traversal/secretos literales, aislamiento entre despachos en `sync lists` + `check-screen`, herencia/sobreescritura de `stance`, `doctor` (`0`/`4`/`6`) y aislamiento de red/PII.
   - `test_pii_isolation.py`: bloqueo de `socket.socket` y ausencia de `httpx` en `compliance`.
   - `test_mcp_client.py`: Streamable HTTP JSON/SSE con `MockTransport`, redacción de secretos y reducción de tamaño vs. MCP crudo.
@@ -166,3 +172,4 @@ La capa local resuelve **perfiles de trabajo aislados** (`profile init/list/show
 2. **Flujo de autenticación CLI (`glosador auth login`)**: hoy no existe un endpoint público OAuth Device Authorization Flow (`RFC 8628`) ni revocación de tokens emitidos desde CLI; sin ese contrato del servidor, todo comando remoto sigue dependiendo de llaves creadas desde la WebApp e inyectadas por variable de entorno (`api_key_env`).
 3. **Medición de plan y cuotas por vertical**: definir si la telemetría de uso en `ley`/`dof` se agrega por despacho o por usuario, manteniendo intacta la regla de **cero envío de PII o métricas de expedientes `compliance`** hacia la nube.
 4. **Distribución y firma de Rulepacks**: cuando existan paquetes privados o verticales adicionales, definir firma `Ed25519` / Cloud KMS para verificar origen antes de instalar un Rulepack externo.
+5. **MCP Streamable HTTP vs. API REST dedicada**: hoy conviene **mantener MCP como transporte único del CLI** para evitar deriva frente a las reglas de citabilidad, aliases y cuotas de `glosador/mcp/server.py`. Conviene exponer un wrapper HTTP REST *stateless* (`GET /api/v1/search/...`) únicamente cuando se requiera eliminar los 3 viajes HTTP del handshake MCP (`initialize` → `notifications/initialized` → `tools/call`), podar `embedding_v1`/`raw_json` en origen o habilitar caché HTTP/CDN y OpenAPI para integraciones externas de alto volumen.

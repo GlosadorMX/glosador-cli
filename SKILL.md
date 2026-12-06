@@ -26,12 +26,13 @@ description: CLI compacto (v0.2.0) para consultar legislacion mexicana vigente y
    - `glosador compliance check-nom247 --input examples/nom247_apartado.json` → NOM-247-SE-2021 / LFPC y sello `evidence_sha256`.
    - `glosador compliance check-privacidad --input examples/privacidad_kyc.json` → LFPDPPP / RLFPDPPP (aviso, consentimiento expreso y ARCO).
 
-4. **Sincronizacion y consulta abierta**:
+4. **Sincronizacion y herramientas Glosador MCP (`GLOSADOR_API_KEY` en entorno o `.env`)**:
    - `glosador sync lists --source <ruta_o_url> [--sha256 <hash>]` → guarda corte local de listas validando JSON y `SHA-256`.
-   - Escape hatch (`GLOSADOR_API_KEY` en entorno o `.env`):
-     - `glosador ley buscar "<query>"`
-     - `glosador ley leer <doc_id> --art <num>`
-     - `glosador dof consultar "<query>"`
+   - Leyes: `ley buscar "<query>"`, `ley estructura <doc_id>`, `ley leer <doc_id> --art <num>`, `ley leer-batch <doc:art>...`.
+   - DOF: `dof consultar "<query>"`, `dof consultar-batch --input <json|->`.
+   - SJF: `juris consultar "<query>" | --registro <num> | --doc <id> --art <num>`.
+   - Cuenta y alertas (`mcp.write` en `gestionar`): `biblioteca consultar|gestionar`, `radar consultar|gestionar`, `cuenta planes`, `feedback enviar <tipo>`.
+   - Usa `--raw` si necesitas el envelope MCP completo sin poda.
 
 5. **Exit codes**:
    - `0` limpio · `2` alerta (`WARN`) o bloqueo (`BLOCK`, revisa `sev`) · `3` entrada invalida · `4` Rulepack vencido · `5` auth/plan · `6` fuente no verificable.
