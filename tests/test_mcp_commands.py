@@ -314,3 +314,36 @@ def test_schema_lists_all_12_mcp_tools(monkeypatch) -> None:
         assert expected in cmds
     # Solo consultar `schema` no carga httpx
     assert "httpx" not in sys.modules
+
+
+def test_feedback_enviar_supports_stale_law_and_suggestion_aliases(monkeypatch) -> None:
+    seen: list[dict[str, object]] = []
+
+    class _FakeClient:
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        def __enter__(self) -> _FakeClient:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def call_tool(self, name: str, args: dict[str, object], *, read_only: bool = True):
+            seen.append({"name": name, "args": args, "read_only": read_only})
+            return {"data": {"ok": True, "feedback_type": args.get("feedback_type")}}
+
+    import glosador_cli.mcp_client as mc
+
+    monkeypatch.setattr(mc, "GlosadorMcpClient", _FakeClient)
+    runner = CliRunner()
+
+    r1 = runner.invoke(app, ["feedback", "enviar", "stale_law", "--comment", "Falta reforma"])
+    r2 = runner.invoke(app, ["feedback", "enviar", "stale_content", "--comment", "compat"])
+    r3 = runner.invoke(app, ["feedback", "enviar", "sugerencia", "--comment", "Mejora UX"])
+    r4 = runner.invoke(app, ["feedback", "enviar", "suggestion", "--comment", "Add filter"])
+
+    assert all(r.exit_code == 0 for r in (r1, r2, r3, r4))
+    assert [row["args"]["feedback_type"] for row in seen] == ["stale_law", "stale_law", "other", "other"]
+    assert seen[2]["args"]["comment"] == "Mejora UX"
+    assert all(row["read_only"] is False for row in seen)

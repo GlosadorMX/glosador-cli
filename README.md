@@ -143,9 +143,10 @@ glosador biblioteca gestionar crear_carpeta --carpeta "Amparo" --dry-run
 glosador radar consultar --solo-no-vistas
 glosador radar gestionar crear --nombre "UMA SHCP" --autoridad SHCP --palabra-clave "UMA"
 
-# Planes, cuotas y reportes de calidad
+# Planes, cuotas y reportes de calidad o sugerencias
 glosador cuenta planes
 glosador feedback enviar missing_result --tool ley_buscar --query "NMX-R-025"
+glosador feedback enviar sugerencia --comment "Agregar filtro por vigencia"
 ```
 
 ---

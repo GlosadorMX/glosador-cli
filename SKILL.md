@@ -33,7 +33,7 @@ description: CLI compacto (v0.2.0) para consultar legislacion mexicana vigente y
    - Leyes: `ley buscar "<query>"`, `ley estructura <doc_id>`, `ley leer <doc_id> --art <num>`, `ley leer-batch <doc:art>...`.
    - DOF: `dof consultar "<query>"`, `dof consultar-batch --input <json|->`.
    - SJF: `juris consultar "<query>" | --registro <num> | --doc <id> --art <num>`.
-   - Cuenta y alertas (`mcp.write` en `gestionar`): `biblioteca consultar|gestionar`, `radar consultar|gestionar`, `cuenta planes`, `feedback enviar <tipo>`.
+   - Cuenta, alertas y feedback (`mcp.write` en `gestionar`): `biblioteca consultar|gestionar`, `radar consultar|gestionar`, `cuenta planes`, `feedback enviar <missing_result|stale_law|sugerencia|...> --comment "..."`.
    - Usa `--raw` si necesitas el envelope MCP completo sin poda.
 
 5. **Exit codes**:

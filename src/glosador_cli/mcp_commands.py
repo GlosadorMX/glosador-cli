@@ -39,10 +39,15 @@ _FEEDBACK_TYPES = frozenset(
         "false_positive",
         "bad_citation",
         "broken_link",
-        "stale_content",
+        "stale_law",
         "other",
     }
 )
+_FEEDBACK_TYPE_ALIASES = {
+    "stale_content": "stale_law",
+    "sugerencia": "other",
+    "suggestion": "other",
+}
 
 
 def _call_glosador_mcp(
@@ -202,9 +207,10 @@ def register_mcp_commands(
         **typer_kw,
     )
     feedback_app = typer.Typer(
-        help="Envia reportes de errores de busqueda o citas a Glosador (sin PII).",
+        help="Envia reportes de errores o sugerencias de mejora a Glosador (sin PII).",
         epilog=epilog_fn([
             'glosador feedback enviar missing_result --tool ley_buscar --query "NMX-R-025"',
+            'glosador feedback enviar sugerencia --comment "Agregar filtro por vigencia"',
         ]),
         **typer_kw,
     )
@@ -1005,19 +1011,20 @@ def register_mcp_commands(
 
     @feedback_app.command(
         "enviar",
-        short_help="Reporta errores o citas defectuosas.",
+        short_help="Reporta errores, normas desactualizadas o sugerencias.",
         epilog=epilog_fn([
             'glosador feedback enviar missing_result --tool ley_buscar --query "NMX-R-025"',
+            'glosador feedback enviar sugerencia --comment "Agregar filtro por vigencia"',
         ]),
     )
     def cmd_feedback_enviar(
         ctx: typer.Context,
         feedback_type: str = typer.Argument(
             ...,
-            help="missing_result, wrong_result, false_positive, bad_citation, broken_link, stale_content o other.",
+            help="missing_result, wrong_result, false_positive, bad_citation, broken_link, stale_law, other o sugerencia.",
         ),
         tool: str = typer.Option("", "--tool", help="Herramienta MCP relacionada."),
-        comment: str = typer.Option("", "--comment", help="Descripcion breve (sin correos/secretos/PII)."),
+        comment: str = typer.Option("", "--comment", help="Descripcion breve del error o sugerencia (sin correos/secretos/PII)."),
         expected: str = typer.Option("", "--expected", help="Resultado esperado."),
         query: str = typer.Option("", "--query", help="Consulta original (solo hash/longitud en servidor)."),
         result_id: str = typer.Option("", "--result-id", help="ID del resultado relacionado."),
@@ -1027,15 +1034,16 @@ def register_mcp_commands(
         out: Path | None = typer.Option(None, "--out", help="Guarda recibo completo en disco."),
         raw: bool = typer.Option(False, "--raw", help="Devuelve envelope crudo del servidor MCP."),
     ) -> None:
-        """Envia feedback tecnico al servidor Glosador (0 reintentos)."""
+        """Envia reportes de error o sugerencias tecnicas al servidor Glosador (0 reintentos)."""
         from glosador_cli.mcp_client import normalize_feedback
 
         o, prof, resolved_fmt, use_raw, use_structured = _ctx(ctx, format, raw)
-        clean_type = feedback_type.strip()
+        raw_type = feedback_type.strip().casefold()
+        clean_type = _FEEDBACK_TYPE_ALIASES.get(raw_type, raw_type)
         if clean_type not in _FEEDBACK_TYPES:
             emit_error(
                 "INVALID_INPUT",
-                f"feedback_type invalido: {clean_type}. Permitidos: {', '.join(sorted(_FEEDBACK_TYPES))}",
+                f"feedback_type invalido: {raw_type}. Permitidos: {', '.join(sorted(_FEEDBACK_TYPES))} (o alias sugerencia)",
                 ExitCode.INVALID_INPUT,
                 fmt=resolved_fmt,
             )
