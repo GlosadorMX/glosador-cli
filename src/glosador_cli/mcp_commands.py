@@ -53,9 +53,11 @@ def _call_glosador_mcp(
     *,
     endpoint: str | None = None,
     api_key_env: str = "GLOSADOR_API_KEY",
+    profile_name: str | None = None,
     read_only: bool = True,
     timeout: float | None = None,
     raw_output: bool = False,
+    structured_output: bool = False,
 ) -> dict[str, Any]:
     # Importacion diferida para que `compliance`, `profile` y `doctor` nunca carguen `httpx`.
     from glosador_cli.mcp_client import (
@@ -63,17 +65,21 @@ def _call_glosador_mcp(
         DEFAULT_MCP_TIMEOUT,
         GlosadorMcpClient,
         SourceUnverifiableError,
+        prune_server_bloat,
     )
 
     try:
         with GlosadorMcpClient(
             endpoint=endpoint,
             api_key_env=api_key_env,
+            profile_name=profile_name,
             timeout=timeout if timeout is not None else DEFAULT_MCP_TIMEOUT,
         ) as client:
             raw_payload = client.call_tool(tool, args, read_only=read_only)
         if raw_output:
             return {"ok": True, **raw_payload}
+        if structured_output:
+            return {"ok": True, **prune_server_bloat(raw_payload)}
         return normalizer(raw_payload)
     except AuthError as exc:
         emit_error("AUTH_ERROR", str(exc), ExitCode.AUTH_ERROR, fmt=fmt)
@@ -214,13 +220,40 @@ def register_mcp_commands(
     app.add_typer(cuenta_app, name="cuenta", short_help="Consulta de planes y limites.")
     app.add_typer(feedback_app, name="feedback", short_help="Envia reportes de calidad a Glosador.")
 
-    def _ctx(ctx: typer.Context, fmt_arg: str | None, raw_arg: bool) -> tuple[Any, Any, str | None, bool]:
+    def _ctx(ctx: typer.Context, fmt_arg: str | None, raw_arg: bool) -> tuple[Any, Any, str | None, bool, bool]:
         o = opts_fn(ctx)
         pre_fmt = pick_fn(fmt_arg, o.fmt)
         prof, _ = resolve_profile_fn(o, fmt=pre_fmt)
         resolved_fmt = resolve_fmt_fn(fmt_arg, o, prof)
         use_raw = bool(raw_arg or getattr(o, "raw", False))
-        return o, prof, resolved_fmt, use_raw
+        use_structured = bool(getattr(o, "structured", False))
+        return o, prof, resolved_fmt, use_raw, use_structured
+
+    def _invoke(
+        tool: str,
+        args: dict[str, Any],
+        normalizer: Callable[[dict[str, Any]], dict[str, Any]],
+        *,
+        prof: Any,
+        fmt: str | None,
+        raw_output: bool,
+        structured_output: bool,
+        read_only: bool = True,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        return _call_glosador_mcp(
+            tool,
+            args,
+            normalizer,
+            fmt,
+            endpoint=prof.mcp_url if prof else None,
+            api_key_env=prof.api_key_env if prof else "GLOSADOR_API_KEY",
+            profile_name=prof.name if prof else None,
+            read_only=read_only,
+            timeout=timeout,
+            raw_output=raw_output,
+            structured_output=structured_output,
+        )
 
     # ── ley ──────────────────────────────────────────────────────────────
 
@@ -248,9 +281,9 @@ def register_mcp_commands(
         """Busca instrumentos legislativos en el corpus vivo de Glosador."""
         from glosador_cli.mcp_client import normalize_ley_buscar
 
-        o, prof, resolved_fmt, use_raw = _ctx(ctx, format, raw)
+        o, prof, resolved_fmt, use_raw, use_structured = _ctx(ctx, format, raw)
         resolved_limit = pick_fn(limit, o.limit, 5)
-        payload = _call_glosador_mcp(
+        payload = _invoke(
             "ley_buscar",
             {
                 "query": query,
@@ -261,10 +294,10 @@ def register_mcp_commands(
                 "max_resultados": min(max(int(resolved_limit), 1), 15),
             },
             normalize_ley_buscar,
-            resolved_fmt,
-            endpoint=prof.mcp_url if prof else None,
-            api_key_env=prof.api_key_env if prof else "GLOSADOR_API_KEY",
+            prof=prof,
+            fmt=resolved_fmt,
             raw_output=use_raw,
+            structured_output=use_structured,
         )
         emit(
             payload,
@@ -295,15 +328,15 @@ def register_mcp_commands(
         """Obtiene el indice estructural de una ley (titulos/capitulos) podando texto largo."""
         from glosador_cli.mcp_client import normalize_ley_estructura
 
-        o, prof, resolved_fmt, use_raw = _ctx(ctx, format, raw)
-        payload = _call_glosador_mcp(
+        o, prof, resolved_fmt, use_raw, use_structured = _ctx(ctx, format, raw)
+        payload = _invoke(
             "ley_leer",
             {"documento": doc_id},
             normalize_ley_estructura,
-            resolved_fmt,
-            endpoint=prof.mcp_url if prof else None,
-            api_key_env=prof.api_key_env if prof else "GLOSADOR_API_KEY",
+            prof=prof,
+            fmt=resolved_fmt,
             raw_output=use_raw,
+            structured_output=use_structured,
         )
         emit(
             payload,
@@ -338,8 +371,8 @@ def register_mcp_commands(
         """Lee un articulo citable exacto en Glosador (consulta abierta fuera de corpus/)."""
         from glosador_cli.mcp_client import normalize_ley_leer
 
-        o, prof, resolved_fmt, use_raw = _ctx(ctx, format, raw)
-        payload = _call_glosador_mcp(
+        o, prof, resolved_fmt, use_raw, use_structured = _ctx(ctx, format, raw)
+        payload = _invoke(
             "ley_leer",
             {
                 "documento": doc_id,
@@ -350,10 +383,10 @@ def register_mcp_commands(
                 "extracto": extracto,
             },
             normalize_ley_leer,
-            resolved_fmt,
-            endpoint=prof.mcp_url if prof else None,
-            api_key_env=prof.api_key_env if prof else "GLOSADOR_API_KEY",
+            prof=prof,
+            fmt=resolved_fmt,
             raw_output=use_raw,
+            structured_output=use_structured,
         )
         emit(
             payload,
@@ -384,7 +417,7 @@ def register_mcp_commands(
         """Lee hasta 30 articulos en una sola llamada con fallos parciales aislados."""
         from glosador_cli.mcp_client import BATCH_MCP_TIMEOUT, normalize_ley_leer_batch
 
-        o, prof, resolved_fmt, use_raw = _ctx(ctx, format, raw)
+        o, prof, resolved_fmt, use_raw, use_structured = _ctx(ctx, format, raw)
         consultas: list[dict[str, Any]] = []
         if refs:
             consultas.extend(_parse_ley_ref(r, fmt=resolved_fmt) for r in refs)
@@ -398,15 +431,15 @@ def register_mcp_commands(
                 fmt=resolved_fmt,
             )
 
-        payload = _call_glosador_mcp(
+        payload = _invoke(
             "ley_leer_batch",
             {"consultas": consultas},
             normalize_ley_leer_batch,
-            resolved_fmt,
-            endpoint=prof.mcp_url if prof else None,
-            api_key_env=prof.api_key_env if prof else "GLOSADOR_API_KEY",
+            prof=prof,
+            fmt=resolved_fmt,
             timeout=BATCH_MCP_TIMEOUT,
             raw_output=use_raw,
+            structured_output=use_structured,
         )
         emit(
             payload,
@@ -451,7 +484,7 @@ def register_mcp_commands(
         """Consulta publicaciones en el Diario Oficial de la Federacion."""
         from glosador_cli.mcp_client import normalize_dof_consultar
 
-        o, prof, resolved_fmt, use_raw = _ctx(ctx, format, raw)
+        o, prof, resolved_fmt, use_raw, use_structured = _ctx(ctx, format, raw)
         resolved_limit = pick_fn(limit, o.limit, 5)
         if not (query.strip() or fecha.strip() or pub_id.strip() or instrumento.strip() or anio.strip() or dias > 0):
             emit_error(
@@ -477,14 +510,14 @@ def register_mcp_commands(
         if completo:
             args["contenido"] = "completo"
 
-        payload = _call_glosador_mcp(
+        payload = _invoke(
             "dof_consultar",
             args,
             normalize_dof_consultar,
-            resolved_fmt,
-            endpoint=prof.mcp_url if prof else None,
-            api_key_env=prof.api_key_env if prof else "GLOSADOR_API_KEY",
+            prof=prof,
+            fmt=resolved_fmt,
             raw_output=use_raw,
+            structured_output=use_structured,
         )
         emit(
             payload,
@@ -514,17 +547,17 @@ def register_mcp_commands(
         """Ejecuta hasta 30 busquedas/lecturas del DOF en una sola llamada."""
         from glosador_cli.mcp_client import BATCH_MCP_TIMEOUT, normalize_dof_consultar_batch
 
-        o, prof, resolved_fmt, use_raw = _ctx(ctx, format, raw)
+        o, prof, resolved_fmt, use_raw, use_structured = _ctx(ctx, format, raw)
         consultas = _extract_consultas_list(_read_json_any(input, fmt=resolved_fmt), fmt=resolved_fmt)
-        payload = _call_glosador_mcp(
+        payload = _invoke(
             "dof_consultar_batch",
             {"consultas": consultas},
             normalize_dof_consultar_batch,
-            resolved_fmt,
-            endpoint=prof.mcp_url if prof else None,
-            api_key_env=prof.api_key_env if prof else "GLOSADOR_API_KEY",
+            prof=prof,
+            fmt=resolved_fmt,
             timeout=BATCH_MCP_TIMEOUT,
             raw_output=use_raw,
+            structured_output=use_structured,
         )
         emit(
             payload,
@@ -571,7 +604,7 @@ def register_mcp_commands(
         """Busca tesis/jurisprudencia en el SJF o lee un registro digital podando vectores."""
         from glosador_cli.mcp_client import normalize_jurisprudencia_consultar
 
-        o, prof, resolved_fmt, use_raw = _ctx(ctx, format, raw)
+        o, prof, resolved_fmt, use_raw, use_structured = _ctx(ctx, format, raw)
         resolved_limit = pick_fn(limit, o.limit, 5)
         if art.strip() and not doc.strip():
             emit_error(
@@ -609,14 +642,14 @@ def register_mcp_commands(
             "modo_rapido": True if modo_rapido else None,
             "max_resultados": min(max(int(resolved_limit), 1), 15),
         }
-        payload = _call_glosador_mcp(
+        payload = _invoke(
             "jurisprudencia_consultar",
             args,
             normalize_jurisprudencia_consultar,
-            resolved_fmt,
-            endpoint=prof.mcp_url if prof else None,
-            api_key_env=prof.api_key_env if prof else "GLOSADOR_API_KEY",
+            prof=prof,
+            fmt=resolved_fmt,
             raw_output=use_raw,
+            structured_output=use_structured,
         )
         emit(
             payload,
@@ -660,7 +693,7 @@ def register_mcp_commands(
         """Consulta carpetas, notas o vigencia de fundamentos en tu Biblioteca privada."""
         from glosador_cli.mcp_client import normalize_biblioteca_consultar
 
-        o, prof, resolved_fmt, use_raw = _ctx(ctx, format, raw)
+        o, prof, resolved_fmt, use_raw, use_structured = _ctx(ctx, format, raw)
         if recurso.strip() and recurso.strip() not in _BIBLIOTECA_RECURSOS:
             emit_error(
                 "INVALID_INPUT",
@@ -686,14 +719,14 @@ def register_mcp_commands(
             "offset": max(int(offset), 0) if offset > 0 else None,
             "limit": min(max(int(resolved_limit), 1), 50),
         }
-        payload = _call_glosador_mcp(
+        payload = _invoke(
             "biblioteca_consultar",
             args,
             normalize_biblioteca_consultar,
-            resolved_fmt,
-            endpoint=prof.mcp_url if prof else None,
-            api_key_env=prof.api_key_env if prof else "GLOSADOR_API_KEY",
+            prof=prof,
+            fmt=resolved_fmt,
             raw_output=use_raw,
+            structured_output=use_structured,
         )
         emit(
             payload,
@@ -741,7 +774,7 @@ def register_mcp_commands(
         """Modifica carpetas o notas privadas (requiere scope mcp.write; 0 reintentos)."""
         from glosador_cli.mcp_client import normalize_biblioteca_gestionar
 
-        o, prof, resolved_fmt, use_raw = _ctx(ctx, format, raw)
+        o, prof, resolved_fmt, use_raw, use_structured = _ctx(ctx, format, raw)
         clean_accion = accion.strip()
         if clean_accion not in _BIBLIOTECA_ACTIONS:
             emit_error(
@@ -779,15 +812,15 @@ def register_mcp_commands(
             "resolver_citas": resolver_citas,
             "dry_run": dry_run,
         }
-        payload = _call_glosador_mcp(
+        payload = _invoke(
             "biblioteca_gestionar",
             args,
             normalize_biblioteca_gestionar,
-            resolved_fmt,
-            endpoint=prof.mcp_url if prof else None,
-            api_key_env=prof.api_key_env if prof else "GLOSADOR_API_KEY",
+            prof=prof,
+            fmt=resolved_fmt,
             read_only=False,
             raw_output=use_raw,
+            structured_output=use_structured,
         )
         emit(
             payload,
@@ -821,19 +854,19 @@ def register_mcp_commands(
         """Consulta reglas activas/pausadas y coincidencias recientes en Radar Legal."""
         from glosador_cli.mcp_client import normalize_radar_consultar
 
-        o, prof, resolved_fmt, use_raw = _ctx(ctx, format, raw)
+        o, prof, resolved_fmt, use_raw, use_structured = _ctx(ctx, format, raw)
         resolved_limit = pick_fn(limit, o.limit, 25)
-        payload = _call_glosador_mcp(
+        payload = _invoke(
             "radar_consultar",
             {
                 "incluir_vistas": not solo_no_vistas,
                 "limite": min(max(int(resolved_limit), 1), 50),
             },
             normalize_radar_consultar,
-            resolved_fmt,
-            endpoint=prof.mcp_url if prof else None,
-            api_key_env=prof.api_key_env if prof else "GLOSADOR_API_KEY",
+            prof=prof,
+            fmt=resolved_fmt,
             raw_output=use_raw,
+            structured_output=use_structured,
         )
         emit(
             payload,
@@ -874,7 +907,7 @@ def register_mcp_commands(
         """Administra reglas personales de Radar Legal (requiere mcp.write; 0 reintentos)."""
         from glosador_cli.mcp_client import normalize_radar_gestionar
 
-        o, prof, resolved_fmt, use_raw = _ctx(ctx, format, raw)
+        o, prof, resolved_fmt, use_raw, use_structured = _ctx(ctx, format, raw)
         clean_accion = accion.strip()
         if clean_accion not in _RADAR_ACTIONS:
             emit_error(
@@ -910,15 +943,15 @@ def register_mcp_commands(
             "firmante": firmante,
             "prioridad": prioridad,
         }
-        payload = _call_glosador_mcp(
+        payload = _invoke(
             "radar_gestionar",
             args,
             normalize_radar_gestionar,
-            resolved_fmt,
-            endpoint=prof.mcp_url if prof else None,
-            api_key_env=prof.api_key_env if prof else "GLOSADOR_API_KEY",
+            prof=prof,
+            fmt=resolved_fmt,
             read_only=False,
             raw_output=use_raw,
+            structured_output=use_structured,
         )
         emit(
             payload,
@@ -949,15 +982,15 @@ def register_mcp_commands(
         """Consulta catalogo actual de planes y cuotas en Glosador."""
         from glosador_cli.mcp_client import normalize_cuenta_planes
 
-        o, prof, resolved_fmt, use_raw = _ctx(ctx, format, raw)
-        payload = _call_glosador_mcp(
+        o, prof, resolved_fmt, use_raw, use_structured = _ctx(ctx, format, raw)
+        payload = _invoke(
             "cuenta_ver_planes",
             {},
             normalize_cuenta_planes,
-            resolved_fmt,
-            endpoint=prof.mcp_url if prof else None,
-            api_key_env=prof.api_key_env if prof else "GLOSADOR_API_KEY",
+            prof=prof,
+            fmt=resolved_fmt,
             raw_output=use_raw,
+            structured_output=use_structured,
         )
         emit(
             payload,
@@ -997,7 +1030,7 @@ def register_mcp_commands(
         """Envia feedback tecnico al servidor Glosador (0 reintentos)."""
         from glosador_cli.mcp_client import normalize_feedback
 
-        o, prof, resolved_fmt, use_raw = _ctx(ctx, format, raw)
+        o, prof, resolved_fmt, use_raw, use_structured = _ctx(ctx, format, raw)
         clean_type = feedback_type.strip()
         if clean_type not in _FEEDBACK_TYPES:
             emit_error(
@@ -1006,7 +1039,7 @@ def register_mcp_commands(
                 ExitCode.INVALID_INPUT,
                 fmt=resolved_fmt,
             )
-        payload = _call_glosador_mcp(
+        payload = _invoke(
             "feedback",
             {
                 "feedback_type": clean_type,
@@ -1018,11 +1051,11 @@ def register_mcp_commands(
                 "related_request_id": request_id,
             },
             normalize_feedback,
-            resolved_fmt,
-            endpoint=prof.mcp_url if prof else None,
-            api_key_env=prof.api_key_env if prof else "GLOSADOR_API_KEY",
+            prof=prof,
+            fmt=resolved_fmt,
             read_only=False,
             raw_output=use_raw,
+            structured_output=use_structured,
         )
         emit(
             payload,

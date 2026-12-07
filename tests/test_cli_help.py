@@ -20,6 +20,7 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 GROUP_PATHS: list[list[str]] = [
     [],
     ["profile"],
+    ["auth"],
     ["compliance"],
     ["sync"],
     ["ley"],
@@ -39,6 +40,9 @@ LEAF_PATHS: list[list[str]] = [
     ["profile", "list"],
     ["profile", "show"],
     ["profile", "use"],
+    ["auth", "login"],
+    ["auth", "status"],
+    ["auth", "logout"],
     ["compliance", "check-tx"],
     ["compliance", "check-fiscal"],
     ["compliance", "cite"],

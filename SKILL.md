@@ -27,7 +27,8 @@ description: CLI compacto (v0.2.0) para consultar legislacion mexicana vigente y
    - `glosador compliance check-nom247 --input examples/nom247_apartado.json` → NOM-247-SE-2021 / LFPC y sello `evidence_sha256`.
    - `glosador compliance check-privacidad --input examples/privacidad_kyc.json` → LFPDPPP / RLFPDPPP (aviso, consentimiento expreso y ARCO).
 
-4. **Sincronizacion y herramientas Glosador MCP (`GLOSADOR_API_KEY` en entorno o `.env`)**:
+4. **Autenticacion, sincronizacion y herramientas Glosador MCP**:
+   - Auth: `glosador auth login [--write]` (OAuth en navegador), `glosador auth status`, `glosador auth logout` — o `GLOSADOR_API_KEY` en entorno/`.env` para headless.
    - `glosador sync lists --source <ruta_o_url> [--sha256 <hash>]` → guarda corte local de listas validando JSON y `SHA-256`.
    - Leyes: `ley buscar "<query>"`, `ley estructura <doc_id>`, `ley leer <doc_id> --art <num>`, `ley leer-batch <doc:art>...`.
    - DOF: `dof consultar "<query>"`, `dof consultar-batch --input <json|->`.

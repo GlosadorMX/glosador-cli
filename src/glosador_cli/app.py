@@ -169,8 +169,19 @@ sync_app = typer.Typer(
     ]),
     **_TYPER_KW,
 )
+auth_app = typer.Typer(
+    help="Autenticacion OAuth 2.1 (PKCE S256 en navegador) para Glosador CLI.",
+    epilog=_epilog([
+        "glosador auth login",
+        "glosador auth login --write --format json",
+        "glosador auth status",
+        "glosador auth logout",
+    ]),
+    **_TYPER_KW,
+)
 
 app.add_typer(profile_app, name="profile", short_help="Perfiles locales aislados por usuario.")
+app.add_typer(auth_app, name="auth", short_help="Sesion OAuth 2.1 en navegador.")
 app.add_typer(compliance_app, name="compliance", short_help="Motor local de compliance (0 red, 0 PII).")
 app.add_typer(sync_app, name="sync", short_help="Sincronizacion de cortes de listas publicas.")
 
@@ -184,6 +195,7 @@ class _GlobalOpts:
     rulepack: Path | None = None
     profile: str | None = None
     raw: bool = False
+    structured: bool = False
 
 
 def _opts(ctx: typer.Context) -> _GlobalOpts:
@@ -274,9 +286,21 @@ def _root_callback(
     raw: bool = typer.Option(
         False, "--raw", help="Devuelve envelope crudo del servidor MCP en comandos remotos."
     ),
+    structured: bool = typer.Option(
+        False,
+        "--structured",
+        help="Preserva bloques estructurados (tablas/formulas/citabilidad) podando vectores.",
+    ),
 ) -> None:
     ctx.obj = _GlobalOpts(
-        fmt=format, fields=fields, limit=limit, out=out, rulepack=rulepack, profile=profile, raw=raw
+        fmt=format,
+        fields=fields,
+        limit=limit,
+        out=out,
+        rulepack=rulepack,
+        profile=profile,
+        raw=raw,
+        structured=structured,
     )
     if ctx.invoked_subcommand is None:
         click.echo(ctx.get_help(), nl=False)
@@ -291,6 +315,11 @@ def _group_help_if_empty(ctx: typer.Context) -> None:
 
 @profile_app.callback(invoke_without_command=True)
 def _profile_callback(ctx: typer.Context) -> None:
+    _group_help_if_empty(ctx)
+
+
+@auth_app.callback(invoke_without_command=True)
+def _auth_callback(ctx: typer.Context) -> None:
     _group_help_if_empty(ctx)
 
 
@@ -1186,12 +1215,21 @@ def cmd_doctor(
     except (OSError, ValueError) as exc:
         emit_error("INVALID_WATCHLIST", f"Watchlist invalida: {exc}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
 
+    from glosador_cli.auth import load_oauth_session, session_status_dict
+
     effective_wl_source = (
         ("profile_synced" if prof is not None else "global_synced") if use_synced else "demo"
     )
     api_key_env = prof.api_key_env if prof else "GLOSADOR_API_KEY"
     mcp_url = prof.mcp_url if prof else DEFAULT_MCP_URL
     configured, key_source = check_api_key_configured(api_key_env)
+    prof_key = prof.name if prof is not None else None
+    try:
+        oauth_sess = load_oauth_session(prof_key)
+    except Exception:
+        oauth_sess = None
+    oauth_info = session_status_dict(oauth_sess, profile_name=prof_key)
+    auth_ready = configured or bool(oauth_info["logged_in"] and (not oauth_info["expired"] or oauth_info["has_refresh_token"]))
 
     warnings: list[str] = []
     if not synced_exists:
@@ -1202,9 +1240,9 @@ def cmd_doctor(
         warnings.append(
             "Existe corte sincronizado local, pero watchlists_mode='demo' en el perfil."
         )
-    if not configured:
+    if not auth_ready:
         warnings.append(
-            f"Variable {api_key_env} no configurada: 'ley' y 'dof' devolveran AUTH_ERROR (exit 5); 'compliance' opera 100% offline."
+            f"Sin {api_key_env} ni sesion OAuth activa: 'ley'/'dof'/'juris' devolveran AUTH_ERROR (exit 5); ejecuta 'glosador auth login' o exporta la llave."
         )
 
     payload = {
@@ -1229,6 +1267,8 @@ def cmd_doctor(
             "api_key_env": api_key_env,
             "api_key_configured": configured,
             "api_key_source": key_source,
+            "oauth_session": oauth_info,
+            "auth_ready": auth_ready,
         },
         "network_touched": False,
         "warnings": warnings,
@@ -1347,6 +1387,154 @@ def cmd_install_skill(
             "executable_in_path": in_path,
             "hint": hint,
         },
+        exit_code=ExitCode.OK,
+        fmt=resolved_fmt,
+        fields=_pick(fields, o.fields),
+        out=_pick(out, o.out),
+    )
+
+
+@auth_app.command(
+    "login",
+    short_help="Inicia sesion OAuth 2.1 abriendo navegador.",
+    epilog=_epilog([
+        "glosador auth login",
+        "glosador auth login --write --profile despacho_a",
+        "glosador auth login --no-browser",
+    ]),
+)
+def cmd_auth_login(
+    ctx: typer.Context,
+    issuer: str = typer.Option("https://glosador.com.mx", "--issuer", help="URL base del servidor OAuth Glosador."),
+    write: bool = typer.Option(False, "--write", help="Solicita scope mcp.write ademas de mcp.read."),
+    client_id: str | None = typer.Option(None, "--client-id", help="Client ID OAuth opcional (si omites usa DCR)."),
+    no_browser: bool = typer.Option(False, "--no-browser", help="No abrir navegador automaticamente; muestra URL."),
+    timeout: float = typer.Option(180.0, "--timeout", help="Segundos maximo esperando autorizacion."),
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min, json o text."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda recibo completo en disco."),
+) -> None:
+    """Inicia sesion OAuth 2.1 (PKCE S256 + callback local) y guarda sesion fuera de profile.json."""
+    from glosador_cli.auth import (
+        DEFAULT_OAUTH_SCOPE,
+        WRITE_OAUTH_SCOPE,
+        run_loopback_login,
+        save_oauth_session,
+        session_status_dict,
+    )
+
+    o = _opts(ctx)
+    pre_fmt = _pick(format, o.fmt)
+    prof, _ = _resolve_profile_or_exit(o, fmt=pre_fmt)
+    resolved_fmt = _resolve_fmt(format, o, prof)
+    scope = WRITE_OAUTH_SCOPE if write else DEFAULT_OAUTH_SCOPE
+    prof_key = prof.name if prof is not None else None
+
+    def _announce(url: str) -> None:
+        click.echo(f"Autoriza Glosador CLI en tu navegador:\n{url}", err=True)
+
+    try:
+        sess = run_loopback_login(
+            issuer=issuer,
+            scope=scope,
+            client_id=client_id,
+            open_browser=not no_browser,
+            timeout=timeout,
+            on_auth_url=_announce,
+        )
+        saved_path = save_oauth_session(sess, profile_name=prof_key)
+    except (ValueError, PermissionError) as exc:
+        emit_error("AUTH_ERROR", str(exc), ExitCode.AUTH_ERROR, fmt=resolved_fmt)
+    except (TimeoutError, RuntimeError, OSError) as exc:
+        emit_error("SOURCE_UNVERIFIABLE", str(exc), ExitCode.SOURCE_UNVERIFIABLE, fmt=resolved_fmt)
+
+    info = session_status_dict(sess, profile_name=prof_key)
+    emit(
+        {"ok": True, "profile": prof_key or "default", "saved": str(saved_path), **info},
+        exit_code=ExitCode.OK,
+        fmt=resolved_fmt,
+        fields=_pick(fields, o.fields),
+        out=_pick(out, o.out),
+    )
+
+
+@auth_app.command(
+    "status",
+    short_help="Muestra estado OAuth y API key sin secretos.",
+    epilog=_epilog([
+        "glosador auth status",
+        "glosador --profile despacho_a auth status --format text",
+    ]),
+)
+def cmd_auth_status(
+    ctx: typer.Context,
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min, json o text."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda estado en disco."),
+) -> None:
+    """Consulta sesion OAuth local y disponibilidad de API key sin red ni secretos."""
+    from glosador_cli.auth import load_oauth_session, session_status_dict
+
+    o = _opts(ctx)
+    pre_fmt = _pick(format, o.fmt)
+    prof, _ = _resolve_profile_or_exit(o, fmt=pre_fmt)
+    resolved_fmt = _resolve_fmt(format, o, prof)
+    prof_key = prof.name if prof is not None else None
+    api_key_env = prof.api_key_env if prof is not None else "GLOSADOR_API_KEY"
+    configured, key_source = check_api_key_configured(api_key_env)
+    try:
+        sess = load_oauth_session(prof_key)
+    except Exception:
+        sess = None
+    info = session_status_dict(sess, profile_name=prof_key)
+    emit(
+        {
+            "ok": True,
+            "profile": prof_key or "default",
+            "api_key_env": api_key_env,
+            "api_key_configured": configured,
+            "api_key_source": key_source,
+            **info,
+        },
+        exit_code=ExitCode.OK,
+        fmt=resolved_fmt,
+        fields=_pick(fields, o.fields),
+        out=_pick(out, o.out),
+    )
+
+
+@auth_app.command(
+    "logout",
+    short_help="Revoca sesion OAuth y borra token local.",
+    epilog=_epilog([
+        "glosador auth logout",
+        "glosador --profile despacho_a auth logout",
+    ]),
+)
+def cmd_auth_logout(
+    ctx: typer.Context,
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min, json o text."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda recibo en disco."),
+) -> None:
+    """Revoca la sesion OAuth (si existe) y elimina el archivo local de tokens."""
+    from glosador_cli.auth import delete_oauth_session, load_oauth_session, revoke_oauth_session
+
+    o = _opts(ctx)
+    pre_fmt = _pick(format, o.fmt)
+    prof, _ = _resolve_profile_or_exit(o, fmt=pre_fmt)
+    resolved_fmt = _resolve_fmt(format, o, prof)
+    prof_key = prof.name if prof is not None else None
+    revoked = False
+    try:
+        sess = load_oauth_session(prof_key)
+        if sess is not None:
+            revoked = revoke_oauth_session(sess)
+    except Exception:
+        pass
+    deleted = delete_oauth_session(prof_key)
+    emit(
+        {"ok": True, "profile": prof_key or "default", "revoked_remote": revoked, "deleted_local": deleted},
         exit_code=ExitCode.OK,
         fmt=resolved_fmt,
         fields=_pick(fields, o.fields),
@@ -1533,6 +1721,35 @@ def _command_schemas() -> dict[str, dict[str, Any]]:
                     "txt": {"type": "string"},
                 },
             },
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+        "auth login": {
+            "cmd": "auth login",
+            "local_only": False,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "issuer": {"type": "string", "default": "https://glosador.com.mx"},
+                    "write": {"type": "boolean", "default": False},
+                    "client_id": {"type": "string"},
+                    "no_browser": {"type": "boolean", "default": False},
+                },
+            },
+            "output_schema": {"type": "object"},
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+        "auth status": {
+            "cmd": "auth status",
+            "local_only": True,
+            "input_schema": {"type": "object", "properties": {}},
+            "output_schema": {"type": "object"},
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+        "auth logout": {
+            "cmd": "auth logout",
+            "local_only": False,
+            "input_schema": {"type": "object", "properties": {}},
+            "output_schema": {"type": "object"},
             "exit_codes": _EXIT_CODES_DOC,
         },
         "install-skill": {

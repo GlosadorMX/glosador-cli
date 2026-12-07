@@ -61,7 +61,7 @@ glosador --profile despacho_a compliance check-crm --input examples/crm_clientes
 3. **Ayuda, formato y recorte de contexto**:
    - Todo comando y subcomando soporta `-h` y `--help` con descripción, opciones, ejemplos y códigos de salida; invocar `glosador` o cualquier grupo (`profile`, `compliance`, `sync`, `ley`, `dof`, `juris`, `biblioteca`, `radar`, `cuenta`, `feedback`) sin subcomando imprime su ayuda con salida `0`.
    - Fuera de TTY emite `json-min` en una sola línea sin códigos ANSI; en TTY emite `json` legible; para lectura humana en consola usa `--format text` (o `--default-format text` en tu perfil).
-   - Banderas transversales: `--profile <nombre>` (sobreescribe `GLOSADOR_PROFILE` y perfil activo), `--format json-min|json|text`, `--fields k1,k2`, `--limit N`, `--out archivo.json` (guarda el dictamen completo en disco y devuelve recibo compacto en `stdout`), `--raw` (en comandos remotos), `--rulepack <ruta>` e `--input -` para leer desde `stdin`.
+   - Banderas transversales: `--profile <nombre>` (sobreescribe `GLOSADOR_PROFILE` y perfil activo), `--format json-min|json|text`, `--fields k1,k2`, `--limit N`, `--out archivo.json` (guarda el dictamen completo en disco y devuelve recibo compacto en `stdout`), `--structured` (conserva `content_contract`/`content`/`citable` para Tlacuilo podando vectores), `--raw` (en comandos remotos), `--rulepack <ruta>` e `--input -` para leer desde `stdin`.
    - Para que cualquier agente de IA local descubra el CLI automáticamente, instala la skill con `glosador install-skill` (soporta `--target agents|claude|codex|cursor`, `--dest` y `--print`).
 
 Para la arquitectura técnica detallada basada en el código fuente, consulta [`docs/ARQUITECTURA.md`](./docs/ARQUITECTURA.md).
@@ -70,7 +70,17 @@ Para la arquitectura técnica detallada basada en el código fuente, consulta [`
 
 ## 3. Comandos disponibles
 
-### Descubrimiento progresivo, diagnóstico y perfiles locales
+### Autenticación OAuth en navegador o vía API Key
+
+```bash
+# 1) Inicio de sesión interactivo (abre navegador con PKCE S256 y RFC 8252):
+glosador auth login
+glosador auth login --write   # incluye scope mcp.write
+glosador auth status
+glosador auth logout
+
+# 2) Entornos headless/CI/CRM: definir GLOSADOR_API_KEY (entorno o .env).
+```
 
 ```bash
 glosador doctor

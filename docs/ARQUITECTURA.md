@@ -15,6 +15,7 @@ Documento técnico basado estrictamente en el código implementado en `c:\Users\
 flowchart TB
     IN["Usuario o Agente IA (--profile opcional)"] --> GRP["_GlosadorGroup (app.py: -h/--help, --version, UsageError -> exit 3)"]
     GRP -->|"profile init|list|show|use"| PROF["Perfiles locales (profiles.py -> GLOSADOR_HOME/profiles/<name>/, 0 secretos)"]
+    GRP -->|"auth login|status|logout"| AUTH["OAuth 2.1 PKCE S256 + RFC 8252 (auth.py -> GLOSADOR_HOME/auth/)"]
     GRP -->|"doctor"| DOC["Diagnostico local (CLI, Python, perfil, Rulepack SHA-256, API key bool)"]
     GRP -->|"schema [cmd]"| SCH["Descubrimiento progresivo (_command_schemas)"]
     GRP -->|"compliance ..."| LOCAL["Capa Local 100% offline (0 red, 0 httpx, 0 PII)"]
@@ -28,14 +29,14 @@ flowchart TB
     CORE --> OUT["contract.emit(): json-min no-TTY, --fields, --limit, --out -> ExitCode 0/2/3/4/6"]
     SYNC -->|"Valida schema_version + SHA-256"| DEST["GLOSADOR_HOME/profiles/<name>/watchlists/latest.json o watchlists/latest.json"]
     CLOUD -->|"Streamable HTTP JSON-RPC + SSE (timeout 30s/45s)"| MCP["https://mcp.glosador.com.mx/mcp"]
-    MCP --> OUT2["Normalizadores compactos (poda vectores/raw_json o --raw) -> ExitCode 0/3/5/6"]
+    MCP --> OUT2["Normalizadores compactos, --structured (Tlacuilo) o --raw -> ExitCode 0/3/5/6"]
 ```
 
 ---
 
 ## 2. Inventario real de comandos y módulos
 
-Raíz (`glosador`), 10 grupos (`profile`, `compliance`, `sync`, `ley`, `dof`, `juris`, `biblioteca`, `radar`, `cuenta`, `feedback`) y 30 comandos hoja (`doctor`, `install-skill`, `schema` + 27 subcomandos) implementados en [src/glosador_cli/app.py](../src/glosador_cli/app.py) y [src/glosador_cli/mcp_commands.py](../src/glosador_cli/mcp_commands.py):
+Raíz (`glosador`), 11 grupos (`profile`, `auth`, `compliance`, `sync`, `ley`, `dof`, `juris`, `biblioteca`, `radar`, `cuenta`, `feedback`) y 33 comandos hoja (`doctor`, `install-skill`, `schema` + 30 subcomandos) implementados en [src/glosador_cli/app.py](../src/glosador_cli/app.py) y [src/glosador_cli/mcp_commands.py](../src/glosador_cli/mcp_commands.py):
 
 | Comando CLI | Red / API Key | Función CLI | Motor / Módulo destino |
 | :--- | :--- | :--- | :--- |
@@ -44,6 +45,7 @@ Raíz (`glosador`), 10 grupos (`profile`, `compliance`, `sync`, `ley`, `dof`, `j
 | `glosador install-skill` | No / No | `cmd_install_skill` | Copia `SKILL.md` a `.agents`/`.claude`/`.codex`/`.cursor` |
 | `glosador schema [cmd...]` | No / No | `cmd_schema` | `_command_schemas()` + `mcp_command_schemas()` |
 | `glosador profile init\|list\|show\|use` | No / No | `cmd_profile_*` | `glosador_cli.profiles` (`UserProfile`, `GLOSADOR_HOME`) |
+| `glosador auth login\|status\|logout` | Sí en `login`/`logout` | `cmd_auth_*` | `glosador_cli.auth` (PKCE `S256` + RFC 8252 loopback) |
 | `glosador compliance check-tx` | No / No | `cmd_check_tx` | `lex_core.compliance.check_tx` (`TxInput`) |
 | `glosador compliance check-fiscal` | No / No | `cmd_check_fiscal` | `lex_core.compliance.check_fiscal` (`FiscalInput`) |
 | `glosador compliance cite` | No / No | `cmd_compliance_cite` | `lex_core.rulepack.list_corpus_refs` / `load_corpus_entry` |
@@ -63,6 +65,8 @@ Raíz (`glosador`), 10 grupos (`profile`, `compliance`, `sync`, `ley`, `dof`, `j
 | `glosador feedback enviar` | Sí / Sí | `cmd_feedback_enviar` | `mcp_client.GlosadorMcpClient` + `normalize_feedback` |
 
 Módulos complementarios:
+- [src/glosador_cli/auth.py](../src/glosador_cli/auth.py): cliente OAuth 2.1 nativo (PKCE `S256` + loopback RFC 8252, auto-refresh y revocación), aislando tokens en `<GLOSADOR_HOME>/auth/<perfil>.json` fuera de `profile.json`.
+- [src/glosador_cli/tlacuilo_bridge.py](../src/glosador_cli/tlacuilo_bridge.py): puente sin shell (`shell=False`) con lista blanca estricta para invocación desde Tlacuilo con `--structured`.
 - [src/glosador_cli/mcp_client.py](../src/glosador_cli/mcp_client.py): cliente MCP Streamable HTTP (`30s` / `45s` batch), `1` reintento ante fallos transitorios solo en `read_only=True` (`0` en escrituras), mapeo de cuota/`scope` a `AuthError` (`5`) vs. red/unidad no citable a `SourceUnverifiableError` (`6`), y normalizadores que podan `embedding_v1`, `search_vector`, `rubro_vector` y `raw_json`.
 - [src/glosador_cli/profiles.py](../src/glosador_cli/profiles.py): `UserProfile`, `GLOSADOR_HOME`, validación anti-*traversal* (`^[a-z0-9][a-z0-9_-]{0,31}$`), aislamiento por perfil y rechazo estricto de secretos literales en `api_key_env`.
 - [src/glosador_cli/contract.py](../src/glosador_cli/contract.py): `ExitCode`, `ensure_utf8_stdio`, `resolve_format`, `apply_fields_and_limit`, `emit`, `emit_error`.
@@ -115,7 +119,7 @@ El bundle activo vive embebido en `src/lex_core/rulepacks/inmobiliario-mx/2026.1
 
 - **Formato**: fuera de TTY, `resolve_format()` selecciona `json-min` (una línea compacta UTF-8 sin ANSI); en TTY selecciona `json` indentado; `--format text` (o `--default-format text` en perfil) renderiza artículos, tesis, listados y dictámenes para lectura humana en consola. `--format` inválido retorna JSON `INVALID_INPUT` con exit `3`.
 - **Recorte de contexto**: `--fields` filtra llaves top-level, `--limit` recorta `items[]`, y `--out` guarda el JSON completo en disco emitiendo un recibo corto en `stdout`.
-- **Ayuda y errores de uso**: raíz, los 10 grupos (`profile`, `compliance`, `sync`, `ley`, `dof`, `juris`, `biblioteca`, `radar`, `cuenta`, `feedback`) y los 30 comandos hoja soportan `-h` y `--help` con ejemplos y códigos de salida. Invocar raíz o grupo sin subcomando imprime su ayuda y sale con `0`. `_GlosadorGroup.main()` intercepta `click_exceptions.UsageError` y fuerza salida `3` para evitar colisión con `ExitCode.ALERT` (`2`).
+- **Ayuda y errores de uso**: raíz, los 11 grupos (`profile`, `auth`, `compliance`, `sync`, `ley`, `dof`, `juris`, `biblioteca`, `radar`, `cuenta`, `feedback`) y los 33 comandos hoja soportan `-h` y `--help` con ejemplos y códigos de salida. Invocar raíz o grupo sin subcomando imprime su ayuda y sale con `0`. `_GlosadorGroup.main()` intercepta `click_exceptions.UsageError` y fuerza salida `3` para evitar colisión con `ExitCode.ALERT` (`2`).
 - **Exit codes**: `0` (`OK`), `2` (`ALERT`: `WARN`/`BLOCK`), `3` (`INVALID_INPUT`), `4` (`RULEPACK_STALE`), `5` (`AUTH_ERROR`), `6` (`SOURCE_UNVERIFIABLE`).
 
 ---
@@ -125,7 +129,8 @@ El bundle activo vive embebido en `src/lex_core/rulepacks/inmobiliario-mx/2026.1
 - **Suite de pruebas (`tests/`)**:
   - `test_lex_core.py`: límites exactos de UMA (`8,024.99` vs `8,025.00`), ventana móvil 6M, tope efectivo Art. 32 / V Bis, prorrateo IVA y rulepack vencido.
   - `test_cli_contract.py`: `json-min` sin ANSI, `--fields`, `--out`, `schema` y códigos `0/2/3/4/5`.
-  - `test_cli_help.py`: `-h` y `--help` sin truncamiento en raíz, 10 grupos y 30 comandos hoja, invocación vacía (`0`), errores de uso (`3`, nunca `2`), `--format` inválido (`3`) y `--stance` en `check-fiscal`.
+  - `test_cli_help.py`: `-h` y `--help` sin truncamiento en raíz, 11 grupos y 33 comandos hoja, invocación vacía (`0`), errores de uso (`3`, nunca `2`), `--format` inválido (`3`) y `--stance` en `check-fiscal`.
+  - `test_auth_and_tlacuilo_bridge.py`: flujo OAuth 2.1 loopback PKCE `S256` + refresh/revoke, `--structured` (`content_contract`), lista blanca `validate_tlacuilo_argv` y humo en vivo.
   - `test_usability.py`: `value` en `ley estructura`, limpieza de `materia`/HTML en `juris`, `--format text` y `install-skill` (`--print`, `--dest`, `--overwrite`, 0 red).
   - `test_mcp_commands.py`: cobertura de las 12 herramientas MCP, reintento en lectura vs. `0` en escritura, poda de vectores/bloats, `--raw`, clasificación `5`/`6` y validaciones de uso (`3`).
   - `test_profiles_and_doctor.py`: ciclo `profile init/list/show/use`, modo *zero-config*, rechazo de traversal/secretos literales, aislamiento entre despachos en `sync lists` + `check-screen`, herencia/sobreescritura de `stance`, `doctor` (`0`/`4`/`6`) y aislamiento de red/PII.

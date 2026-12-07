@@ -196,6 +196,22 @@ def _unwrap_tool_result(message: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+_BLOAT_KEYS = frozenset({"embedding_v1", "search_vector", "rubro_vector", "raw_json"})
+
+
+def prune_server_bloat(value: Any) -> Any:
+    """Elimina recursivamente vectores y raw_json preservando el contrato Tlacuilo."""
+    if isinstance(value, list):
+        return [prune_server_bloat(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            k: prune_server_bloat(v)
+            for k, v in value.items()
+            if k not in _BLOAT_KEYS
+        }
+    return value
+
+
 class GlosadorMcpClient:
     """Cliente ligero MCP Streamable HTTP sobre httpx."""
 
@@ -207,14 +223,20 @@ class GlosadorMcpClient:
         transport: httpx.BaseTransport | None = None,
         *,
         api_key_env: str = "GLOSADOR_API_KEY",
+        profile_name: str | None = None,
     ) -> None:
-        key = (
-            api_key
-            if api_key is not None
-            else (os.getenv(api_key_env, "").strip() or _read_dotenv_key(api_key_env))
-        ).strip()
+        if api_key is not None:
+            key = api_key.strip()
+        else:
+            key = (os.getenv(api_key_env, "").strip() or _read_dotenv_key(api_key_env)).strip()
+            if not key:
+                from glosador_cli.auth import resolve_oauth_bearer
+
+                key = (resolve_oauth_bearer(profile_name, transport=transport) or "").strip()
         if not key:
-            raise AuthError(f"{api_key_env} no definida en el entorno.")
+            raise AuthError(
+                f"{api_key_env} no definida ni hay sesion OAuth activa (ejecuta 'glosador auth login')."
+            )
         self.api_key = key
         self.endpoint = (
             endpoint or os.getenv("GLOSADOR_MCP_URL") or DEFAULT_MCP_URL
