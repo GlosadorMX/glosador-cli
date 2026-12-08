@@ -26,6 +26,7 @@ from glosador_cli.profiles import (
     default_watchlists_path,
     get_active_profile_name,
     get_glosador_home,
+    import_user_rulepack_file,
     list_profiles,
     load_profile,
     profile_summary_dict,
@@ -35,7 +36,9 @@ from glosador_cli.profiles import (
 )
 from lex_core.beneficial_owner import check_bc
 from lex_core.compliance import check_fiscal, check_tx
+from lex_core.crm_adapters import CRM_FORMATS, ROLE_DEFAULT_ACTIVITY, normalize_crm_payload
 from lex_core.crm_audit import evaluate_crm_batch
+from lex_core.crm_server import create_crm_http_server, is_loopback_host
 from lex_core.models import (
     BcInput,
     Dictamen,
@@ -343,6 +346,20 @@ def _compliance_callback(ctx: typer.Context) -> None:
 @sync_app.callback(invoke_without_command=True)
 def _sync_callback(ctx: typer.Context) -> None:
     _group_help_if_empty(ctx)
+
+
+def _read_raw_text_input(path_arg: str, *, fmt: str | None) -> str:
+    try:
+        if path_arg == "-":
+            return sys.stdin.read()
+        p = Path(path_arg)
+        if not p.is_file():
+            emit_error(
+                "INVALID_INPUT", f"Archivo no encontrado: {path_arg}", ExitCode.INVALID_INPUT, fmt=fmt
+            )
+        return p.read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        emit_error("INVALID_INPUT", f"No se pudo leer entrada: {exc}", ExitCode.INVALID_INPUT, fmt=fmt)
 
 
 def _read_json_input(path_arg: str, *, fmt: str | None) -> dict[str, Any]:
@@ -723,26 +740,34 @@ def cmd_check_bc(
     short_help="Auditoria integral de lote CRM con Semaforo Opaco.",
     epilog=_epilog([
         "glosador compliance check-crm --input examples/crm_clientes_dificiles.json",
-        "glosador compliance check-crm --input examples/crm_clientes_dificiles.json --fields ok,total,blocked,warnings,clean",
+        "glosador compliance check-crm --input examples/crm_hubspot_deal.json --crm-format hubspot",
+        "glosador compliance check-crm --input examples/crm_leads_inmobiliarios.csv --crm-format csv",
     ]),
 )
 def cmd_check_crm(
     ctx: typer.Context,
-    input: str = typer.Option(..., "--input", help="JSON CRM con arreglo 'clientes' o '-'."),
+    input: str = typer.Option(..., "--input", help="JSON/CSV CRM (nativo, hubspot, salesforce, pipedrive, csv) o '-'."),
+    crm_format: str = typer.Option(
+        "auto",
+        "--crm-format",
+        help="Formato de entrada CRM: auto, native, flat-json, csv, hubspot, salesforce o pipedrive.",
+    ),
     stance: PolicyStance | None = typer.Option(
         None, "--stance", help="Postura: conservadora o literal (default perfil o conservadora)."
     ),
     watchlists: Path | None = typer.Option(
         None, "--watchlists", help="Indice JSON de listas locales o 'auto'."
     ),
-    threshold: float = typer.Option(0.78, "--threshold", help="Umbral fuzzy de similitud (0.0 a 1.0)."),
+    threshold: float | None = typer.Option(
+        None, "--threshold", help="Umbral fuzzy de similitud (0.0 a 1.0, default perfil o 0.78)."
+    ),
     rulepack: Path | None = typer.Option(None, "--rulepack", help="Rulepack local."),
     limit: int | None = typer.Option(None, "--limit", help="Maximo de clientes devueltos."),
     format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
     fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
     out: Path | None = typer.Option(None, "--out", help="Guarda auditoria completa en disco."),
 ) -> None:
-    """Audita un lote CRM completo (PLD + Fiscal + Listas + BC) con Semaforo Opaco (Art. 38)."""
+    """Audita un lote CRM completo (PLD + Fiscal + Listas + BC + NOM-247 + LFPDPPP) con Semaforo Opaco (Art. 38)."""
     o = _opts(ctx)
     pre_fmt = _pick(format, o.fmt)
     prof, _ = _resolve_profile_or_exit(o, fmt=pre_fmt)
@@ -752,6 +777,12 @@ def cmd_check_crm(
     resolved_out = _pick(out, o.out)
     resolved_rp = _resolve_rp(rulepack, o, prof)
     resolved_stance: PolicyStance = stance or (prof.stance if prof is not None else "conservadora")
+    resolved_threshold = threshold if threshold is not None else (prof.screening_threshold if prof is not None else 0.78)
+    default_activity = (
+        ROLE_DEFAULT_ACTIVITY.get(prof.entity_role, "compraventa_desarrollo")
+        if prof is not None
+        else "compraventa_desarrollo"
+    )
 
     bundle_dir = get_bundle_dir(resolved_rp)
     rp = _load_rp_or_exit(bundle_dir, fmt=resolved_fmt)
@@ -761,15 +792,29 @@ def cmd_check_crm(
     except (OSError, ValueError) as exc:
         emit_error("INVALID_WATCHLIST", f"Watchlist invalida: {exc}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
 
-    raw_data = _read_json_input(input, fmt=resolved_fmt)
-    if not isinstance(raw_data.get("clientes"), list):
-        emit_error("INVALID_INPUT", "Se requiere un arreglo 'clientes' en el JSON.", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+    raw_text = _read_raw_text_input(input, fmt=resolved_fmt)
+    try:
+        raw_data, detected_fmt = normalize_crm_payload(
+            raw_text, crm_format=crm_format, default_activity=default_activity
+        )
+    except (ValueError, json.JSONDecodeError) as exc:
+        emit_error("INVALID_INPUT", f"Entrada CRM invalida: {exc}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
 
     try:
-        payload = evaluate_crm_batch(raw_data, rp, wl_data, stance=resolved_stance, threshold=threshold)
+        payload = evaluate_crm_batch(
+            raw_data,
+            rp,
+            wl_data,
+            stance=resolved_stance,
+            threshold=resolved_threshold,
+            checks_enabled=prof.checks_enabled if prof is not None else None,
+            internal_alert_pct=prof.internal_alert_pct if prof is not None else 100,
+            profile_name=prof.name if prof is not None else None,
+            crm_format_used=detected_fmt,
+        )
     except RulepackStaleError as exc:
         emit_error("RULEPACK_STALE", str(exc), ExitCode.RULEPACK_STALE, fmt=resolved_fmt, extra={"rp": rp.version})
-    except (KeyError, TypeError, ValidationError) as exc:
+    except (KeyError, TypeError, ValidationError, ValueError) as exc:
         emit_error("INVALID_INPUT", f"Registro CRM invalido: {exc}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
 
     emit(
@@ -780,6 +825,97 @@ def cmd_check_crm(
         limit=resolved_limit,
         out=resolved_out,
     )
+
+
+@compliance_app.command(
+    "crm-serve",
+    short_help="Puente HTTP local (127.0.0.1) para evaluacion CRM.",
+    epilog=_epilog([
+        "glosador compliance crm-serve --port 8765",
+        "glosador compliance crm-serve --profile desarrolladora_norte --port 8765",
+    ]),
+)
+def cmd_crm_serve(
+    ctx: typer.Context,
+    host: str = typer.Option("127.0.0.1", "--host", help="Host local loopback (127.0.0.1, localhost o ::1)."),
+    port: int = typer.Option(8765, "--port", help="Puerto TCP local."),
+    stance: PolicyStance | None = typer.Option(None, "--stance", help="Postura: conservadora o literal."),
+    watchlists: Path | None = typer.Option(None, "--watchlists", help="Indice JSON de listas locales o 'auto'."),
+    threshold: float | None = typer.Option(None, "--threshold", help="Umbral fuzzy de similitud (0.0 a 1.0)."),
+    rulepack: Path | None = typer.Option(None, "--rulepack", help="Rulepack local."),
+    format: str | None = typer.Option(None, "--format", help="Formato de error/recibo: json-min o json."),
+) -> None:
+    """Inicia un puente HTTP local loopback (0 red saliente, 0 PII en la nube) para webhooks/CRM."""
+    o = _opts(ctx)
+    pre_fmt = _pick(format, o.fmt)
+    prof, _ = _resolve_profile_or_exit(o, fmt=pre_fmt)
+    resolved_fmt = _resolve_fmt(format, o, prof)
+    if not is_loopback_host(host):
+        emit_error(
+            "INVALID_INPUT",
+            "Por privacidad (LFPDPPP / 0 PII fuera del perimetro), crm-serve solo escucha en loopback (127.0.0.1/localhost).",
+            ExitCode.INVALID_INPUT,
+            fmt=resolved_fmt,
+        )
+
+    resolved_rp = _resolve_rp(rulepack, o, prof)
+    resolved_stance: PolicyStance = stance or (prof.stance if prof is not None else "conservadora")
+    resolved_threshold = threshold if threshold is not None else (prof.screening_threshold if prof is not None else 0.78)
+    default_activity = (
+        ROLE_DEFAULT_ACTIVITY.get(prof.entity_role, "compraventa_desarrollo")
+        if prof is not None
+        else "compraventa_desarrollo"
+    )
+
+    bundle_dir = get_bundle_dir(resolved_rp)
+    rp = _load_rp_or_exit(bundle_dir, fmt=resolved_fmt)
+    try:
+        rp_meta = verify_rulepack_bundle(bundle_dir)
+    except RulepackStaleError as exc:
+        emit_error("RULEPACK_STALE", str(exc), ExitCode.RULEPACK_STALE, fmt=resolved_fmt, extra={"rp": rp.version})
+    except (FileNotFoundError, KeyError, ValueError, OSError) as exc:
+        emit_error("CORPUS_CORRUPT", str(exc), ExitCode.SOURCE_UNVERIFIABLE, fmt=resolved_fmt)
+
+    wl_arg, auto_dest = _resolve_watchlists_args(watchlists, prof)
+    try:
+        wl_data = load_watchlist_bundle(bundle_dir, wl_arg, auto_path=auto_dest)
+    except (OSError, ValueError) as exc:
+        emit_error("INVALID_WATCHLIST", f"Watchlist invalida: {exc}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+
+    try:
+        server = create_crm_http_server(
+            host=host,
+            port=port,
+            rp=rp,
+            watchlists=wl_data,
+            stance=resolved_stance,
+            threshold=resolved_threshold,
+            checks_enabled=prof.checks_enabled if prof is not None else None,
+            internal_alert_pct=prof.internal_alert_pct if prof is not None else 100,
+            default_activity=default_activity,
+            profile_name=prof.name if prof is not None else None,
+            rulepack_meta=rp_meta,
+        )
+    except OSError as exc:
+        emit_error("INVALID_INPUT", f"No se pudo abrir socket local: {exc}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+
+    actual_host, actual_port = server.server_address[:2]
+    startup = {
+        "ok": True,
+        "service": "glosador-crm-bridge",
+        "listen": f"http://{actual_host}:{actual_port}",
+        "profile": prof.name if prof is not None else None,
+        "rulepack_version": rp.version,
+        "loopback_only": True,
+    }
+    sys.stderr.write(json.dumps(startup, ensure_ascii=False) + "\n")
+    sys.stderr.flush()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
 
 
 @compliance_app.command(
@@ -1153,6 +1289,62 @@ def cmd_profile_use(
             "active_profile": prof.name,
             "active_pointer": str(pointer),
             "watchlists_path": str(default_watchlists_path(prof.name)),
+        },
+        exit_code=ExitCode.OK,
+        fmt=resolved_fmt,
+        fields=_pick(fields, o.fields),
+        out=_pick(out, o.out),
+    )
+
+
+@profile_app.command(
+    "import",
+    short_help="Importa rulepack JSON exportado desde WebApp.",
+    epilog=_epilog([
+        "glosador profile import examples/user_rulepack_inmobiliario.json",
+        "glosador profile import desarrolladora_norte.rulepack.json --overwrite",
+    ]),
+)
+def cmd_profile_import(
+    ctx: typer.Context,
+    file_path: Path = typer.Argument(..., help="Archivo JSON glosador.user_rulepack.v1 exportado de Glosador."),
+    activate: bool = typer.Option(True, "--activate/--no-activate", help="Marca el perfil importado como activo."),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Reemplaza el perfil local si ya existe."),
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda recibo completo en disco."),
+) -> None:
+    """Valida e importa un rulepack inmobiliario personalizado por usuario (sin secretos)."""
+    o = _opts(ctx)
+    resolved_fmt = _pick(format, o.fmt)
+    if not file_path.is_file():
+        emit_error("INVALID_INPUT", f"Archivo no encontrado: {file_path}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+    try:
+        prof, cfg_path = import_user_rulepack_file(file_path, overwrite=overwrite, activate=activate)
+    except ValueError as exc:
+        msg = str(exc)
+        if "SHA256_MISMATCH" in msg:
+            emit_error("SOURCE_UNVERIFIABLE", msg, ExitCode.SOURCE_UNVERIFIABLE, fmt=resolved_fmt)
+        emit_error("INVALID_PROFILE", msg, ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+    except FileExistsError as exc:
+        emit_error("PROFILE_EXISTS", str(exc), ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+    except (ValidationError, OSError) as exc:
+        emit_error("INVALID_PROFILE", str(exc), ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+
+    summary = profile_summary_dict(prof, active_name=get_active_profile_name())
+    emit(
+        {
+            "ok": True,
+            "profile": prof.name,
+            "display_name": prof.display_name,
+            "entity_role": prof.entity_role,
+            "crm_source": prof.crm_source,
+            "stance": prof.stance,
+            "internal_alert_pct": prof.internal_alert_pct,
+            "checks_enabled": list(prof.checks_enabled),
+            "active": summary["active"],
+            "path": str(cfg_path),
+            "next_verify": f"glosador compliance rulepack-verify --profile {prof.name}",
         },
         exit_code=ExitCode.OK,
         fmt=resolved_fmt,
@@ -1617,6 +1809,21 @@ def _command_schemas() -> dict[str, dict[str, Any]]:
             "output_schema": {"type": "object"},
             "exit_codes": _EXIT_CODES_DOC,
         },
+        "profile import": {
+            "cmd": "profile import",
+            "local_only": True,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "file_path": {"type": "string"},
+                    "overwrite": {"type": "boolean", "default": False},
+                    "activate": {"type": "boolean", "default": True},
+                },
+                "required": ["file_path"],
+            },
+            "output_schema": {"type": "object"},
+            "exit_codes": _EXIT_CODES_DOC,
+        },
         "compliance check-tx": {
             "cmd": "compliance check-tx",
             "local_only": True,
@@ -1652,9 +1859,23 @@ def _command_schemas() -> dict[str, dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "clientes": {"type": "array"},
+                    "crm_format": {"type": "string", "enum": list(CRM_FORMATS), "default": "auto"},
                     "stance": {"type": "string", "enum": ["conservadora", "literal"]},
                 },
                 "required": ["clientes"],
+            },
+            "output_schema": {"type": "object"},
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+        "compliance crm-serve": {
+            "cmd": "compliance crm-serve",
+            "local_only": True,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "host": {"type": "string", "default": "127.0.0.1"},
+                    "port": {"type": "integer", "default": 8765},
+                },
             },
             "output_schema": {"type": "object"},
             "exit_codes": _EXIT_CODES_DOC,

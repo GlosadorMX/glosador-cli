@@ -1,0 +1,24 @@
+{
+  "schema_version": "glosador.user_rulepack.v1",
+  "slug": "desarrolladora_norte",
+  "display_name": "Desarrolladora Norte — Preventas CDMX",
+  "vertical": "inmobiliario-mx",
+  "rulepack_version": "2026.12.01",
+  "stance": "conservadora",
+  "entity_role": "desarrollador",
+  "entidad_federativa": "CDMX",
+  "crm_source": "hubspot",
+  "screening_threshold": 0.78,
+  "internal_alert_pct": 80,
+  "watchlists_mode": "auto",
+  "checks_enabled": [
+    "pld_tx",
+    "fiscal",
+    "screening",
+    "bc",
+    "nom247",
+    "privacidad"
+  ],
+  "mcp_url": "https://mcp.glosador.com.mx/mcp",
+  "api_key_env": "GLOSADOR_API_KEY"
+}

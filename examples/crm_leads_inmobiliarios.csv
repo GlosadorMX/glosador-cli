@@ -1,0 +1,3 @@
+id,nombre,rfc,fecha,monto_mxn,medio_pago,tipo_actividad,jurisdiccion,valor_terreno_mxn,valor_construccion_habitacional_mxn,valor_construccion_comercial_mxn,es_condo_hotel
+CRM-CSV-1,Juan Carlos Perez Gomez,PEGJ850101XX1,2026-12-05,450000.00,transferencia,compraventa_desarrollo,MX-CDMX,1000000,2500000,0,false
+CRM-CSV-2,Operadora En Efectivo del Norte,OEN900101XX2,2026-12-05,980000.00,efectivo,compraventa_desarrollo,MX-NL,1200000,0,1800000,false

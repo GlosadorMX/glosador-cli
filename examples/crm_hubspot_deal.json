@@ -1,0 +1,29 @@
+{
+  "results": [
+    {
+      "id": "HS-901",
+      "properties": {
+        "dealname": "Preventa Torre Polanco 14-B",
+        "contact_name": "Maria Fernanda Soto Alvarez",
+        "rfc": "SOAM880214XX1",
+        "closedate": "2026-12-05T18:30:00Z",
+        "amount": "800000.00",
+        "payment_method": "transfer",
+        "tipo_actividad": "recepcion_recursos_desarrollo",
+        "jurisdiccion": "MX-CDMX"
+      }
+    },
+    {
+      "id": "HS-902",
+      "properties": {
+        "dealname": "Lote Industrial Queretaro",
+        "contact_name": "Constructora Fantasma Bajio SA de CV",
+        "rfc": "CFB26010169B",
+        "closedate": "2026-12-05",
+        "amount": "960000.00",
+        "payment_method": "cash",
+        "jurisdiccion": "MX-QRO"
+      }
+    }
+  ]
+}

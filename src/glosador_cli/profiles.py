@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -14,10 +15,23 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from lex_core.models import PolicyStance
 
 PROFILE_SCHEMA_VERSION = "glosador.profile.v1"
+USER_RULEPACK_SCHEMA_VERSION = "glosador.user_rulepack.v1"
 DEFAULT_MCP_URL = "https://mcp.glosador.com.mx/mcp"
 PROFILE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 ENV_VAR_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
 _FORBIDDEN_ENV_PREFIXES = ("GLOSADOR_SK_", "SK_LIVE_", "SK_TEST_", "BEARER_")
+
+EntityRole = Literal["desarrollador", "comercializador", "broker", "notaria"]
+CrmSource = Literal["hubspot", "salesforce", "pipedrive", "zoho", "webhook_generico", "csv_json"]
+CheckModule = Literal["pld_tx", "fiscal", "screening", "bc", "nom247", "privacidad"]
+DEFAULT_CHECKS_ENABLED: list[CheckModule] = [
+    "pld_tx",
+    "fiscal",
+    "screening",
+    "bc",
+    "nom247",
+    "privacidad",
+]
 
 
 def validate_profile_name(name: str) -> str:
@@ -37,7 +51,16 @@ class UserProfile(BaseModel):
 
     schema_version: Literal["glosador.profile.v1"] = PROFILE_SCHEMA_VERSION
     name: str
+    display_name: str | None = None
+    vertical: Literal["inmobiliario-mx"] = "inmobiliario-mx"
+    rulepack_version: str = "2026.12.01"
     stance: PolicyStance = "conservadora"
+    entity_role: EntityRole = "desarrollador"
+    entidad_federativa: str | None = None
+    crm_source: CrmSource = "csv_json"
+    screening_threshold: float = Field(default=0.78, ge=0.70, le=0.95)
+    internal_alert_pct: int = Field(default=100, ge=50, le=100)
+    checks_enabled: list[CheckModule] = Field(default_factory=lambda: list(DEFAULT_CHECKS_ENABLED))
     default_format: Literal["json-min", "json", "text"] | None = None
     rulepack_path: str | None = None
     watchlists_mode: Literal["demo", "auto"] = "demo"
@@ -49,6 +72,22 @@ class UserProfile(BaseModel):
     @classmethod
     def _check_name(cls, value: str) -> str:
         return validate_profile_name(value)
+
+    @field_validator("checks_enabled")
+    @classmethod
+    def _check_modules(cls, value: list[CheckModule]) -> list[CheckModule]:
+        deduped = list(dict.fromkeys(value))
+        if not deduped:
+            raise ValueError("checks_enabled debe incluir al menos un modulo.")
+        return deduped
+
+    @field_validator("display_name", "entidad_federativa")
+    @classmethod
+    def _strip_optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
 
     @field_validator("mcp_url")
     @classmethod
@@ -240,8 +279,17 @@ def profile_summary_dict(
     wl_path = profile_watchlists_path(profile.name, home)
     return {
         "name": profile.name,
+        "display_name": profile.display_name,
         "active": profile.name == active_name,
+        "vertical": profile.vertical,
+        "rulepack_version": profile.rulepack_version,
         "stance": profile.stance,
+        "entity_role": profile.entity_role,
+        "entidad_federativa": profile.entidad_federativa,
+        "crm_source": profile.crm_source,
+        "screening_threshold": profile.screening_threshold,
+        "internal_alert_pct": profile.internal_alert_pct,
+        "checks_enabled": list(profile.checks_enabled),
         "default_format": profile.default_format,
         "rulepack_path": profile.rulepack_path,
         "watchlists_mode": profile.watchlists_mode,
@@ -253,3 +301,101 @@ def profile_summary_dict(
         "api_key_source": source,
         "path": str(profile_json_path(profile.name, home)),
     }
+
+
+class UserRulepackExport(BaseModel):
+    """Contrato portable ``glosador.user_rulepack.v1`` exportado desde la WebApp."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    schema_version: Literal["glosador.user_rulepack.v1"]
+    slug: str
+    display_name: str | None = None
+    vertical: Literal["inmobiliario-mx"] = "inmobiliario-mx"
+    rulepack_version: Literal["2026.12.01"] = "2026.12.01"
+    stance: PolicyStance = "conservadora"
+    entity_role: EntityRole = "desarrollador"
+    entidad_federativa: str | None = None
+    crm_source: CrmSource = "csv_json"
+    screening_threshold: float = Field(default=0.78, ge=0.70, le=0.95)
+    internal_alert_pct: int = Field(default=100, ge=50, le=100)
+    watchlists_mode: Literal["demo", "auto"] = "auto"
+    checks_enabled: list[CheckModule] = Field(default_factory=lambda: list(DEFAULT_CHECKS_ENABLED))
+    mcp_url: str = DEFAULT_MCP_URL
+    api_key_env: str = "GLOSADOR_API_KEY"
+    exported_at: str | None = None
+    sha256: str | None = None
+
+    @field_validator("slug")
+    @classmethod
+    def _check_slug(cls, value: str) -> str:
+        return validate_profile_name(value)
+
+    @field_validator("checks_enabled")
+    @classmethod
+    def _check_export_modules(cls, value: list[CheckModule]) -> list[CheckModule]:
+        deduped = list(dict.fromkeys(value))
+        if not deduped:
+            raise ValueError("checks_enabled debe incluir al menos un modulo.")
+        return deduped
+
+    @field_validator("api_key_env")
+    @classmethod
+    def _check_export_api_key_env(cls, value: str) -> str:
+        cleaned = value.strip()
+        upper = cleaned.upper()
+        if "GLOSADOR_SK_" in upper or any(upper.startswith(p) for p in _FORBIDDEN_ENV_PREFIXES):
+            raise ValueError("api_key_env nunca debe contener un secreto.")
+        if not ENV_VAR_NAME_RE.fullmatch(cleaned):
+            raise ValueError("api_key_env invalida.")
+        return cleaned
+
+    def to_user_profile(self) -> UserProfile:
+        return UserProfile(
+            name=self.slug,
+            display_name=self.display_name,
+            vertical=self.vertical,
+            rulepack_version=self.rulepack_version,
+            stance=self.stance,
+            entity_role=self.entity_role,
+            entidad_federativa=self.entidad_federativa,
+            crm_source=self.crm_source,
+            screening_threshold=self.screening_threshold,
+            internal_alert_pct=self.internal_alert_pct,
+            checks_enabled=self.checks_enabled,
+            watchlists_mode=self.watchlists_mode,
+            mcp_url=self.mcp_url,
+            api_key_env=self.api_key_env,
+        )
+
+
+def compute_user_rulepack_sha256(data: dict[str, Any]) -> str:
+    """Calcula el SHA-256 canonico del payload ``glosador.user_rulepack.v1`` (excluyendo ``sha256``)."""
+    unsigned = {k: v for k, v in data.items() if k != "sha256"}
+    canonical = json.dumps(unsigned, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def import_user_rulepack_file(
+    path: Path,
+    *,
+    overwrite: bool = False,
+    activate: bool = True,
+    home: Path | None = None,
+) -> tuple[UserProfile, Path]:
+    """Valida SHA-256 (si viene declarado), importa y persiste un ``glosador.user_rulepack.v1``."""
+    raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(raw, dict):
+        raise ValueError("El archivo de rulepack debe ser un objeto JSON.")
+    declared_sha = raw.get("sha256")
+    if declared_sha is not None and str(declared_sha).strip():
+        expected_sha = compute_user_rulepack_sha256(raw)
+        if str(declared_sha).strip().lower() != expected_sha.lower():
+            raise ValueError(
+                f"SHA256_MISMATCH: integridad invalida en {path.name} "
+                f"(esperado {expected_sha}, declarado {declared_sha})."
+            )
+    exported = UserRulepackExport.model_validate(raw)
+    prof = exported.to_user_profile()
+    cfg_path = save_profile(prof, activate=activate, overwrite=overwrite, home=home)
+    return prof, cfg_path
