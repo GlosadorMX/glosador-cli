@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "glosador-cli"
-version = "0.3.0"
+version = "0.3.1"
 description = "Glosador CLI — cliente oficial Open Source, Sidecar CRM cero-PII y verificador post-cuántico (FIPS 204 + SHA-384)"
 readme = "README.md"
 license = {file = "LICENSE"}

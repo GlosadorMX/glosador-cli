@@ -9,11 +9,15 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-import click
-import click.exceptions as click_exceptions
 import typer
 import typer.core
 from pydantic import ValidationError
+
+_click = getattr(typer.core, "_click", None)
+if _click is None:
+    import click as _click  # type: ignore[no-redef]
+click = _click
+click_exceptions = _click.exceptions
 
 from glosador_cli import __version__
 from glosador_cli.contract import ExitCode, emit, emit_error, ensure_utf8_stdio

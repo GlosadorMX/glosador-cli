@@ -1,13 +1,13 @@
 ---
 name: glosador-cli
-description: Glosador CLI (v0.3.0, Apache-2.0) — consulta legislacion mexicana, KYC CFF/internacional, Sidecar cero-PII y verificador PQC ML-DSA-65 + Merkle SHA-384.
+description: Glosador CLI (v0.3.1, Apache-2.0) — consulta legislacion mexicana, KYC CFF/internacional, Sidecar cero-PII y verificador PQC ML-DSA-65 + Merkle SHA-384.
 ---
 
-# Glosador CLI (`glosador` `0.3.0`)
+# Glosador CLI (`glosador` `0.3.1`)
 
 1. **Descubre y diagnostica antes de adivinar**:
    - `glosador doctor` → diagnostico 100% offline de CLI, Python, perfil activo, Rulepack (`SHA-256` y vigencia), watchlists y API key (sin imprimir secretos).
-   - `glosador --version` (`-V`) → imprime JSON compacto con `version` (`0.3.0`) y `rulepack` activo.
+   - `glosador --version` (`-V`) → imprime JSON compacto con `version` (`0.3.1`) y `rulepack` activo.
    - `glosador verify-cert <cert.json> --roots <glosador-keys.json>` → verificacion 100% offline PQC (`Ed25519 + ML-DSA-65` FIPS 204) y Merkle `SHA-384`.
    - `glosador schema` o `glosador schema <cmd>` → lista comandos y esquemas antes de armar un JSON o flags.
    - `glosador profile init|list|show|use` (y `--profile <nombre>` o `GLOSADOR_HOME`) → aisla postura, formato y `watchlists/latest.json` por despacho sin guardar secretos en disco.

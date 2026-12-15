@@ -141,10 +141,12 @@ def test_cli_version_and_bc_in_crm(monkeypatch) -> None:
     _block_network(monkeypatch)
     runner = CliRunner()
 
+    from glosador_cli import __version__
+
     res_ver = runner.invoke(app, ["--version"])
     assert res_ver.exit_code == 0
     ver = json.loads(res_ver.stdout)
-    assert ver["version"] == "0.3.0"
+    assert ver["version"] == __version__
     assert ver["rulepack"] == "2026.12.01"
 
     res_bc = runner.invoke(
