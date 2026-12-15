@@ -1,11 +1,14 @@
-"""Puente HTTP local (loopback-only) entre un CRM y el motor determinista Glosador Compliance."""
+"""Puente HTTP / Sidecar de webhook entre un CRM propio y el motor determinista Glosador Compliance."""
 
 from __future__ import annotations
 
-import json
+import hashlib
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 from typing import Any, Sequence
 from urllib.parse import parse_qs, urlparse
+import urllib.request
 
 from pydantic import ValidationError
 
@@ -19,8 +22,53 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 def is_loopback_host(host: str) -> bool:
-    """Garantiza enlace exclusivo a loopback para no exponer PII en red."""
+    """Garantiza enlace exclusivo a loopback salvo modo sidecar autenticado."""
     return host.strip().lower() in _LOOPBACK_HOSTS
+
+
+def _extract_presented_token(headers: Any) -> str:
+    auth = str(headers.get("Authorization") or "").strip()
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return str(headers.get("X-Glosador-Webhook-Token") or "").strip()
+
+
+def _validate_legal_webhook_url(url: str) -> str:
+    cleaned = url.strip()
+    parsed = urlparse(cleaned)
+    is_local = parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+    if parsed.scheme == "https" and parsed.netloc:
+        return cleaned
+    if parsed.scheme == "http" and is_local and parsed.netloc:
+        return cleaned
+    raise ValueError(
+        "legal_webhook_url debe usar https:// (o http://127.0.0.1 en pruebas locales)."
+    )
+
+
+def dispatch_legal_alert(
+    url: str,
+    alert_payload: dict[str, Any],
+    *,
+    secret: str | None = None,
+    timeout: float = 5.0,
+) -> bool:
+    """Envia alerta reservada de Cumplimiento sin PII de Ventas al canal privado de Legal."""
+    raw = json.dumps(alert_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": "Glosador-CRM-Sidecar/0.3",
+    }
+    if secret and secret.strip():
+        sig = hmac.new(secret.strip().encode("utf-8"), raw, hashlib.sha256).hexdigest()
+        headers["X-Glosador-Signature-256"] = f"sha256={sig}"
+
+    req = urllib.request.Request(url, data=raw, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return 200 <= getattr(resp, "status", 200) < 300
+    except Exception:
+        return False
 
 
 def create_crm_http_server(
@@ -36,14 +84,29 @@ def create_crm_http_server(
     default_activity: str = "compraventa_desarrollo",
     profile_name: str | None = None,
     rulepack_meta: dict[str, Any] | None = None,
+    allow_private_bind: bool = False,
+    webhook_token: str | None = None,
+    legal_webhook_url: str | None = None,
+    legal_webhook_secret: str | None = None,
 ) -> ThreadingHTTPServer:
-    """Construye un servidor HTTP local (sin httpx ni red saliente) para evaluar lotes CRM."""
+    """Construye un servidor HTTP de webhook para evaluar apartados/lotes CRM."""
     clean_host = host.strip()
-    if not is_loopback_host(clean_host):
-        raise ValueError(
-            "Por privacidad (LFPDPPP / 0 PII fuera del perimetro), crm-serve solo escucha en loopback (127.0.0.1/localhost)."
-        )
+    clean_token = (webhook_token or "").strip()
+    loopback = is_loopback_host(clean_host)
 
+    if not loopback:
+        if not allow_private_bind:
+            raise ValueError(
+                "Por privacidad (LFPDPPP / 0 PII fuera del perimetro), crm-serve solo escucha en loopback "
+                "(127.0.0.1/localhost). Para sidecar privado usa --allow-private-bind con --webhook-token."
+            )
+        if not clean_token:
+            raise ValueError(
+                "Para escuchar fuera de loopback (--allow-private-bind) es obligatorio definir --webhook-token "
+                "o GLOSADOR_CRM_WEBHOOK_TOKEN."
+            )
+
+    clean_legal_url = _validate_legal_webhook_url(legal_webhook_url) if (legal_webhook_url or "").strip() else ""
     meta = rulepack_meta or {}
     active_checks = list(checks_enabled or ("pld_tx", "fiscal", "screening", "bc", "nom247", "privacidad"))
 
@@ -60,6 +123,20 @@ def create_crm_http_server(
             self.end_headers()
             self.wfile.write(raw)
 
+        def _check_auth(self) -> bool:
+            if not clean_token:
+                return True
+            presented = _extract_presented_token(self.headers)
+            if not presented:
+                return False
+            return hmac.compare_digest(presented.encode("utf-8"), clean_token.encode("utf-8"))
+
+        def do_OPTIONS(self) -> None:
+            self.send_response(204)
+            self.send_header("Allow", "GET, POST, OPTIONS")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
             if parsed.path != "/v1/health":
@@ -70,7 +147,9 @@ def create_crm_http_server(
                 {
                     "ok": True,
                     "service": "glosador-crm-bridge",
-                    "loopback_only": True,
+                    "loopback_only": loopback,
+                    "auth_required": bool(clean_token),
+                    "legal_webhook_configured": bool(clean_legal_url),
                     "profile": profile_name,
                     "rulepack_version": rp.version,
                     "domain": meta.get("domain", "inmobiliario-mx"),
@@ -86,6 +165,17 @@ def create_crm_http_server(
             parsed = urlparse(self.path)
             if parsed.path != "/v1/crm/evaluate":
                 self._send_json(404, {"ok": False, "code": "NOT_FOUND", "error": "Ruta no encontrada."})
+                return
+
+            if not self._check_auth():
+                self._send_json(
+                    401,
+                    {
+                        "ok": False,
+                        "code": "UNAUTHORIZED",
+                        "error": "Token de webhook invalido o ausente (Authorization: Bearer <token>).",
+                    },
+                )
                 return
 
             try:
@@ -143,7 +233,39 @@ def create_crm_http_server(
                 self._send_json(400, {"ok": False, "code": "INVALID_INPUT", "error": str(exc)})
                 return
 
+            legal_alerts_sent = 0
+            if clean_legal_url:
+                for full_item in result["items"]:
+                    if full_item["sev"] in {"WARN", "BLOCK"}:
+                        patch = full_item["crm_patch"]
+                        alert_doc = {
+                            "schema_version": "glosador.compliance_alert.v1",
+                            "profile": patch["glosador_profile"],
+                            "rulepack_version": patch["glosador_rulepack_version"],
+                            "external_id": full_item["id"],
+                            "audit_id": patch["glosador_audit_id"],
+                            "gate_status": patch["glosador_gate_status"],
+                            "sev": full_item["sev"],
+                            "checked_at": patch["glosador_checked_at"],
+                            "hso": True,
+                            "compliance_channel": full_item["compliance_channel"],
+                        }
+                        if dispatch_legal_alert(
+                            clean_legal_url,
+                            alert_doc,
+                            secret=legal_webhook_secret,
+                        ):
+                            legal_alerts_sent += 1
+
             if mode == "crm_only":
+                items_out = [
+                    {
+                        "id": item["id"],
+                        "public_gate": item["public_gate"],
+                        "crm_patch": item["crm_patch"],
+                    }
+                    for item in result["items"]
+                ]
                 result = {
                     "ok": result["ok"],
                     "code": result["code"],
@@ -156,15 +278,13 @@ def create_crm_http_server(
                     "profile": result["profile"],
                     "crm_format": result["crm_format"],
                     "hso": result["hso"],
-                    "items": [
-                        {
-                            "id": item["id"],
-                            "public_gate": item["public_gate"],
-                            "crm_patch": item["crm_patch"],
-                        }
-                        for item in result["items"]
-                    ],
+                    "items": items_out,
                 }
+
+            if len(result["items"]) == 1:
+                result["crm_patch"] = result["items"][0]["crm_patch"]
+            if clean_legal_url:
+                result["legal_alerts_sent"] = legal_alerts_sent
 
             self._send_json(200, result)
 

@@ -1,6 +1,6 @@
 # Arquitectura de `glosador-cli` (`v0.2.0`)
 
-Documento técnico basado estrictamente en el código implementado en `c:\Users\victo\Desktop\Dev\glosador-cli`.
+Documento técnico basado estrictamente en el código implementado en este repositorio (`GlosadorMX/glosador-cli`).
 
 ---
 
@@ -8,8 +8,8 @@ Documento técnico basado estrictamente en el código implementado en `c:\Users\
 
 `glosador-cli` separa de forma estricta la **puerta de entrada CLI** (`src/glosador_cli`) del **motor determinista de dominio** (`src/lex_core`):
 
-- **`src/lex_core`**: librería pura en Python 3.12 + Pydantic v2 + biblioteca estándar (`decimal`, `difflib`, `hashlib`, `json`, `unicodedata`). **No importa `httpx`, `socket` ni `glosador_cli`**, y puede reutilizarse directamente desde otros adaptadores (REST, MCP o WebApp) sin divergencia lógica.
-- **`src/glosador_cli`**: adaptador delgado Typer (`_GlosadorGroup` sobre `typer.core.TyperGroup`) que gestiona descubrimiento progresivo (`schema`), ayuda (`-h`/`--help`), recorte de contexto (`contract.py`), carga bajo demanda de `mcp_client.py` y códigos de salida estrictos (`ExitCode`).
+- **`src/lex_core`**: librería pura en Python 3.11+ + Pydantic v2 + `cryptography>=50.0` (FIPS 204 `ML-DSA` + `Ed25519` + `SHA-384`) + biblioteca estándar (`decimal`, `difflib`, `hashlib`, `json`, `unicodedata`). **No importa `httpx`, `socket` ni `glosador_cli`**, y puede reutilizarse directamente desde otros adaptadores (Sidecar HTTP, REST, MCP o WebApp) sin divergencia lógica.
+- **`src/glosador_cli`**: interfaz oficial **Glosador CLI** en Typer (`_GlosadorGroup` sobre `typer.core.TyperGroup`) que gestiona descubrimiento progresivo (`schema`), verificación criptográfica offline (`verify-cert`), ayuda (`-h`/`--help`), recorte de contexto (`contract.py`), carga bajo demanda de `mcp_client.py` y códigos de salida estrictos (`ExitCode`).
 
 ```mermaid
 flowchart TB
@@ -148,8 +148,8 @@ El bundle activo vive embebido en `src/lex_core/rulepacks/inmobiliario-mx/2026.1
 ## 8. Empaquetado y distribución
 
 Definido en [pyproject.toml](../pyproject.toml):
-- `name = "glosador-cli"`, `version = "0.2.0"`, `requires-python = ">=3.12"`.
-- Dependencias mínimas: `typer>=0.12`, `pydantic>=2.7`, `httpx>=0.27` (`dev = ["pytest>=8.0"]`).
+- `name = "glosador-cli"`, `requires-python = ">=3.11"`, licencia `Apache-2.0`.
+- Dependencias: `typer>=0.12`, `pydantic>=2.7`, `httpx>=0.27`, `cryptography>=50.0` (`dev = ["pytest>=8.0"]`).
 - Build backend `hatchling` con `packages = ["src/lex_core", "src/glosador_cli"]`, empaquetando dentro del `.whl` los `21` JSON de `corpus/`, `watchlists/demo_watchlists.json` y `SKILL.md`.
 - Entrypoint de consola: `glosador = "glosador_cli.app:main"`.
 
@@ -162,18 +162,18 @@ Definido en [pyproject.toml](../pyproject.toml):
   - Nuevos bundles verticales bajo `src/lex_core/rulepacks/<dominio>/<version>/` o pasados vía `--rulepack`.
   - Cortes externos de listas cargados vía `glosador sync lists` + `--watchlists auto` o ruta explícita.
   - Importación directa de `lex_core` desde una API HTTP o MCP compartido.
-- **Excluidos por diseño en `v0.2.0`** (conforme al alcance del MVP y al handoff a la sesión de listas):
+- **Separados en la plataforma en la nube de Glosador** (fuera de este repositorio Open Source):
   - Módulo `firm` (gestión de despacho legal: `intake`, `draft`, `review`, `bundle`).
-  - Firma criptográfica `Ed25519` / Cloud KMS en la nube y cargador dinámico de plugins de terceros (`manifest.toml`).
-  - Servidor HTTP `lex-api` (FastAPI) y generador/validador XML XSD UIF (`Anexos 5-A`, `5-B`, `14`, `15`).
-  - Proyecto externo `glosador-listas` en Railway y crons de ingesta real SAT/OFAC/ONU/PDN (documentados en [HANDOFF_GLOSADOR_LISTAS_KYC.md](./HANDOFF_GLOSADOR_LISTAS_KYC.md)).
+  - Custodia de llaves privadas de autoridad y emisión remota del Notario Ciego (`glosador.com.mx`).
+  - Generador/validador XML XSD UIF (`Anexos 5-A`, `5-B`, `14`, `15`).
+  - Pipelines de recolección periódica y publicación de cortes firmados de listas externas y parámetros oficiales.
   - Custodia de `e.firma` o presentación automática de avisos ante SAT/UIF.
 
 ---
 
-## 10. Decisión de producto pendiente: infraestructura de cuentas en la nube
+## 10. Integración con servicios de cuenta en `glosador.com.mx`
 
-La capa local resuelve **perfiles de trabajo aislados** (`profile init/list/show/use`), diagnóstico (`doctor`), postura por defecto y cachés separados por despacho sin guardar credenciales en disco. En cambio, una **infraestructura de usuarios/cuentas real** no puede inferirse solo desde el cliente porque exige decisiones de producto y backend en `Glosador-main` / `glosador.com.mx`:
+La capa local resuelve **perfiles de trabajo aislados** (`profile init/list/show/use`), diagnóstico (`doctor`), verificación offline de certificados post-cuánticos (`verify-cert`), postura por defecto y cachés separados por despacho sin guardar credenciales en texto plano. La integración con servicios autenticados de `glosador.com.mx` sigue estos principios:
 
 1. **Modelo de identidad y asientos**: ¿cuenta individual (`GLOSADOR_API_KEY` personal) o cuenta organizacional multiusuario (despacho con *seats*, roles admin/auditor/analista y rotación centralizada de llaves)?
 2. **Flujo de autenticación CLI (`glosador auth login`)**: hoy no existe un endpoint público OAuth Device Authorization Flow (`RFC 8628`) ni revocación de tokens emitidos desde CLI; sin ese contrato del servidor, todo comando remoto sigue dependiendo de llaves creadas desde la WebApp e inyectadas por variable de entorno (`api_key_env`).

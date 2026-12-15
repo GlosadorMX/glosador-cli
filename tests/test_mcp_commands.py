@@ -240,8 +240,10 @@ def test_mcp_cli_commands_validation_raw_and_dispatch(tmp_path: Path, monkeypatc
                         }
                     ],
                 }
-            if name == "dof_consultar_batch":
-                return {"total": 1, "results": [{"index": 0, "ok": True, "consulta": args["consultas"][0], "resultado": {"data": {"total": 0, "results": []}}}]}
+            if name == "dof_consultar" and "consultas" in args:
+                return {"data": {"total": 1, "results": [{"index": 0, "ok": True, "consulta": args["consultas"][0], "resultado": {"data": {"total": 0, "results": []}}}]}}
+            if name == "revision_kyc":
+                return {"data": {"ok": True, "modo": "lote" if "objetivos" in args else "individual", "severidad": "INFO", "codigo": "ALLOWED", "coincidencias": []}}
             if name in ("biblioteca_gestionar", "radar_gestionar", "feedback"):
                 return {"data": {"ok": True, "accion": args.get("accion") or args.get("feedback_type")}}
             if name == "cuenta_ver_planes":
@@ -268,6 +270,7 @@ def test_mcp_cli_commands_validation_raw_and_dispatch(tmp_path: Path, monkeypatc
     assert runner.invoke(app, ["radar", "gestionar", "pausar", "--regla-id", "4"]).exit_code == 0
     assert runner.invoke(app, ["cuenta", "planes"]).exit_code == 0
     assert runner.invoke(app, ["feedback", "enviar", "missing_result", "--tool", "ley_buscar"]).exit_code == 0
+    assert runner.invoke(app, ["kyc", "revisar", "Constructora Demo", "--rfc", "CDE190101AA1"]).exit_code == 0
 
     writes = [(name, ro) for name, _, ro in recorded if not ro]
     assert writes == [
@@ -284,6 +287,7 @@ def test_mcp_cli_commands_validation_raw_and_dispatch(tmp_path: Path, monkeypatc
         ["biblioteca", "gestionar", "accion_inexistente"],
         ["radar", "gestionar", "pausar"],
         ["feedback", "enviar", "tipo_inexistente"],
+        ["kyc", "revisar"],
     ):
         res = runner.invoke(app, bad)
         assert res.exit_code == 3, f"{bad}: {res.stdout}"
@@ -310,6 +314,7 @@ def test_schema_lists_all_12_mcp_tools(monkeypatch) -> None:
         "radar gestionar",
         "cuenta planes",
         "feedback enviar",
+        "kyc revisar",
     ):
         assert expected in cmds
     # Solo consultar `schema` no carga httpx

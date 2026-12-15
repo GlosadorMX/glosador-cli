@@ -214,8 +214,24 @@ def register_mcp_commands(
         ]),
         **typer_kw,
     )
+    kyc_app = typer.Typer(
+        help="Revision KYC determinista en Glosador MCP (CFF 69/69-B/69-B Bis y sanciones internacionales).",
+        epilog=epilog_fn([
+            'glosador kyc revisar "Constructora Demo SA de CV" --rfc CDE190101AA1',
+            "glosador kyc revisar --input lote_contrapartes.json",
+        ]),
+        **typer_kw,
+    )
+    listas_app = typer.Typer(
+        help="Alias de revision KYC y listas restrictivas (ver `glosador kyc revisar`).",
+        epilog=epilog_fn([
+            'glosador listas verificar "Constructora Demo SA de CV" --rfc CDE190101AA1',
+            "glosador listas verificar --input lote_contrapartes.json",
+        ]),
+        **typer_kw,
+    )
 
-    for grp in (ley_app, dof_app, juris_app, biblioteca_app, radar_app, cuenta_app, feedback_app):
+    for grp in (ley_app, dof_app, juris_app, biblioteca_app, radar_app, cuenta_app, feedback_app, kyc_app, listas_app):
         grp.callback(invoke_without_command=True)(group_help_fn)
 
     app.add_typer(ley_app, name="ley", short_help="Consulta y lectura de leyes en Glosador.")
@@ -225,6 +241,8 @@ def register_mcp_commands(
     app.add_typer(radar_app, name="radar", short_help="Alertas personales de Radar Legal.")
     app.add_typer(cuenta_app, name="cuenta", short_help="Consulta de planes y limites.")
     app.add_typer(feedback_app, name="feedback", short_help="Envia reportes de calidad a Glosador.")
+    app.add_typer(kyc_app, name="kyc", short_help="Revision KYC y listas restrictivas en Glosador.")
+    app.add_typer(listas_app, name="listas", short_help="Alias de revision KYC en Glosador.")
 
     def _ctx(ctx: typer.Context, fmt_arg: str | None, raw_arg: bool) -> tuple[Any, Any, str | None, bool, bool]:
         o = opts_fn(ctx)
@@ -536,27 +554,34 @@ def register_mcp_commands(
 
     @dof_app.command(
         "consultar-batch",
-        short_help="Ejecuta hasta 30 consultas DOF.",
+        short_help="Ejecuta hasta 20 consultas DOF en lote via dof_consultar.",
         epilog=epilog_fn([
             "glosador dof consultar-batch --input lote_dof.json",
         ]),
     )
     def cmd_dof_consultar_batch(
         ctx: typer.Context,
-        input: str = typer.Option(..., "--input", help="JSON lista o {consultas:[...]} o '-' (1 a 30)."),
+        input: str = typer.Option(..., "--input", help="JSON lista o {consultas:[...]} o '-' (1 a 20)."),
         limit: int | None = typer.Option(None, "--limit", help="Maximo de resultados en items[]."),
         format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
         fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
         out: Path | None = typer.Option(None, "--out", help="Guarda resultado completo en disco."),
         raw: bool = typer.Option(False, "--raw", help="Devuelve envelope crudo del servidor MCP."),
     ) -> None:
-        """Ejecuta hasta 30 busquedas/lecturas del DOF en una sola llamada."""
+        """Ejecuta hasta 20 busquedas/lecturas del DOF en una sola llamada via dof_consultar(consultas=...)."""
         from glosador_cli.mcp_client import BATCH_MCP_TIMEOUT, normalize_dof_consultar_batch
 
         o, prof, resolved_fmt, use_raw, use_structured = _ctx(ctx, format, raw)
         consultas = _extract_consultas_list(_read_json_any(input, fmt=resolved_fmt), fmt=resolved_fmt)
+        if len(consultas) > 20:
+            emit_error(
+                "INVALID_INPUT",
+                "dof consultar-batch admite maximo 20 consultas por llamada.",
+                ExitCode.INVALID_INPUT,
+                fmt=resolved_fmt,
+            )
         payload = _invoke(
-            "dof_consultar_batch",
+            "dof_consultar",
             {"consultas": consultas},
             normalize_dof_consultar_batch,
             prof=prof,
@@ -1073,9 +1098,138 @@ def register_mcp_commands(
             out=pick_fn(out, o.out),
         )
 
+    # ── kyc (tool MCP nativa: revision_kyc) ──────────────────────────────
+
+    @kyc_app.command(
+        "revisar",
+        short_help="Cruza persona, RFC o lote contra listas SAT CFF y sanciones internacionales.",
+        epilog=epilog_fn([
+            'glosador kyc revisar "Constructora Demo SA de CV" --rfc CDE190101AA1',
+            'glosador kyc revisar "Holding Offshore" --jurisdiccion VG,PA --umbral 0.80',
+            "glosador kyc revisar --input lote_contrapartes.json",
+        ]),
+    )
+    def cmd_kyc_revisar(
+        ctx: typer.Context,
+        nombre: str = typer.Argument("", help="Nombre o razon social a revisar (opcional si usas --rfc o --input)."),
+        rfc: str = typer.Option("", "--rfc", help="RFC de la persona fisica o moral."),
+        alias: list[str] = typer.Option([], "--alias", help="Alias o denominacion alterna (repetible)."),
+        jurisdiccion: str = typer.Option("", "--jurisdiccion", help="Codigos ISO-2 separados por coma (ej. VG,PA)."),
+        input: str = typer.Option("", "--input", help="JSON con lista de objetivos o {objetivos:[...]} o '-'."),
+        umbral: float = typer.Option(0.78, "--umbral", help="Umbral fuzzy de nombres (0.50 a 1.00)."),
+        fecha: str = typer.Option("", "--fecha", help="Fecha de referencia YYYY-MM-DD opcional."),
+        format: str | None = typer.Option(None, "--format", help="Formato: json-min, json o text."),
+        fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
+        out: Path | None = typer.Option(None, "--out", help="Guarda dictamen completo en disco."),
+        raw: bool = typer.Option(False, "--raw", help="Devuelve envelope crudo del servidor MCP."),
+    ) -> None:
+        """Cruza identidad o lote contra el corte KYC de Glosador MCP (0 retencion de PII)."""
+        from glosador_cli.mcp_client import BATCH_MCP_TIMEOUT, normalize_revision_kyc
+
+        o, prof, resolved_fmt, use_raw, use_structured = _ctx(ctx, format, raw)
+        if not (0.5 <= umbral <= 1.0):
+            emit_error(
+                "INVALID_INPUT",
+                "--umbral debe estar entre 0.50 y 1.00.",
+                ExitCode.INVALID_INPUT,
+                fmt=resolved_fmt,
+            )
+
+        args: dict[str, Any] = {"umbral": umbral, "fecha": fecha.strip() or None}
+        is_batch = bool(input.strip())
+        if is_batch:
+            raw_obj = _read_json_any(input.strip(), fmt=resolved_fmt)
+            objetivos = (
+                raw_obj
+                if isinstance(raw_obj, list)
+                else (raw_obj.get("objetivos") if isinstance(raw_obj, dict) else None)
+            )
+            if not isinstance(objetivos, list) or not objetivos or not all(isinstance(x, dict) for x in objetivos):
+                emit_error(
+                    "INVALID_INPUT",
+                    "--input debe contener una lista JSON no vacia de objetos o {'objetivos': [...]}.",
+                    ExitCode.INVALID_INPUT,
+                    fmt=resolved_fmt,
+                )
+            args["objetivos"] = objetivos
+        else:
+            if not nombre.strip() and not rfc.strip():
+                emit_error(
+                    "INVALID_INPUT",
+                    "Proporciona NOMBRE, --rfc o --input con un lote JSON.",
+                    ExitCode.INVALID_INPUT,
+                    fmt=resolved_fmt,
+                )
+            jurs = [j.strip().upper() for j in jurisdiccion.split(",") if j.strip()] if jurisdiccion.strip() else None
+            clean_aliases = [a.strip() for a in alias if a.strip()] or None
+            args.update(
+                {
+                    "nombre": nombre.strip(),
+                    "rfc": rfc.strip(),
+                    "aliases": clean_aliases,
+                    "jurisdicciones": jurs,
+                }
+            )
+
+        payload = _invoke(
+            "revision_kyc",
+            args,
+            normalize_revision_kyc,
+            prof=prof,
+            fmt=resolved_fmt,
+            timeout=BATCH_MCP_TIMEOUT if is_batch else None,
+            raw_output=use_raw,
+            structured_output=use_structured,
+        )
+        emit(
+            payload,
+            exit_code=ExitCode.OK,
+            fmt=resolved_fmt,
+            fields=pick_fn(fields, o.fields),
+            out=pick_fn(out, o.out),
+        )
+
+    @listas_app.command(
+        "verificar",
+        short_help="Alias de `glosador kyc revisar` (revision KYC contra listas y CFF).",
+        epilog=epilog_fn([
+            'glosador listas verificar "Constructora Demo SA de CV" --rfc CDE190101AA1',
+            "glosador listas verificar --input lote_contrapartes.json",
+        ]),
+    )
+    def cmd_listas_verificar(
+        ctx: typer.Context,
+        nombre: str = typer.Argument("", help="Nombre o razon social a revisar."),
+        rfc: str = typer.Option("", "--rfc", help="RFC de la persona fisica o moral."),
+        alias: list[str] = typer.Option([], "--alias", help="Alias o denominacion alterna."),
+        jurisdiccion: str = typer.Option("", "--jurisdiccion", help="Codigos ISO-2 separados por coma."),
+        input: str = typer.Option("", "--input", help="JSON con lista de objetivos o {objetivos:[...]} o '-'."),
+        umbral: float = typer.Option(0.78, "--umbral", help="Umbral fuzzy de nombres (0.50 a 1.00)."),
+        fecha: str = typer.Option("", "--fecha", help="Fecha de referencia YYYY-MM-DD opcional."),
+        format: str | None = typer.Option(None, "--format", help="Formato: json-min, json o text."),
+        fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
+        out: Path | None = typer.Option(None, "--out", help="Guarda dictamen completo en disco."),
+        raw: bool = typer.Option(False, "--raw", help="Devuelve envelope crudo del servidor MCP."),
+    ) -> None:
+        """Alias compatible hacia `revision_kyc` en Glosador MCP."""
+        cmd_kyc_revisar(
+            ctx=ctx,
+            nombre=nombre,
+            rfc=rfc,
+            alias=alias,
+            jurisdiccion=jurisdiccion,
+            input=input,
+            umbral=umbral,
+            fecha=fecha,
+            format=format,
+            fields=fields,
+            out=out,
+            raw=raw,
+        )
+
 
 def mcp_command_schemas(exit_codes_doc: dict[str, str]) -> dict[str, dict[str, Any]]:
-    """Esquemas JSON progresivos para los 13 comandos MCP de Glosador."""
+    """Esquemas JSON progresivos para los comandos MCP de Glosador."""
     return {
         "ley buscar": {
             "cmd": "ley buscar",
@@ -1172,7 +1326,7 @@ def mcp_command_schemas(exit_codes_doc: dict[str, str]) -> dict[str, dict[str, A
             "write": False,
             "input_schema": {
                 "type": "object",
-                "properties": {"consultas": {"type": "array", "maxItems": 30}},
+                "properties": {"consultas": {"type": "array", "maxItems": 20}},
                 "required": ["consultas"],
             },
             "output_schema": {"type": "object"},
@@ -1303,6 +1457,44 @@ def mcp_command_schemas(exit_codes_doc: dict[str, str]) -> dict[str, dict[str, A
                     "request_id": {"type": "string"},
                 },
                 "required": ["feedback_type"],
+            },
+            "output_schema": {"type": "object"},
+            "exit_codes": exit_codes_doc,
+        },
+        "kyc revisar": {
+            "cmd": "kyc revisar",
+            "local_only": False,
+            "write": False,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "nombre": {"type": "string"},
+                    "rfc": {"type": "string"},
+                    "aliases": {"type": "array", "items": {"type": "string"}},
+                    "jurisdicciones": {"type": "array", "items": {"type": "string"}},
+                    "objetivos": {"type": "array"},
+                    "umbral": {"type": "number", "default": 0.78},
+                    "fecha": {"type": "string"},
+                },
+            },
+            "output_schema": {"type": "object"},
+            "exit_codes": exit_codes_doc,
+        },
+        "listas verificar": {
+            "cmd": "listas verificar",
+            "local_only": False,
+            "write": False,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "nombre": {"type": "string"},
+                    "rfc": {"type": "string"},
+                    "aliases": {"type": "array", "items": {"type": "string"}},
+                    "jurisdicciones": {"type": "array", "items": {"type": "string"}},
+                    "objetivos": {"type": "array"},
+                    "umbral": {"type": "number", "default": 0.78},
+                    "fecha": {"type": "string"},
+                },
             },
             "output_schema": {"type": "object"},
             "exit_codes": exit_codes_doc,

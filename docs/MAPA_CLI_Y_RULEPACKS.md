@@ -171,20 +171,20 @@ Todos los fundamentos citados están verificados contra el corpus vivo de Glosad
 
 ---
 
-## 5. Ecosistema de Listas SAT + Sanciones + Anticorrupción (Motor Compartido y Proyecto Railway Dedicado)
+## 5. Ecosistema de Listas SAT + Sanciones + Anticorrupción (Motor Compartido y Cortes Firmados)
 
-**No es una disyuntiva entre CLI, WebApp y MCP**: los tres consumen el **mismo motor `lex_core.screening`** (cruce exacto por RFC/nombre + **coincidencia aproximada de nombres** para detectar homonimias y variaciones tipográficas). Además, para no acoplar la ingesta del DOF y gacetas estatales con fuentes externas heterogéneas (OFAC, ONU, PDN, Banco Mundial, CSVs del SAT), la recolección vive en un **proyecto separado en Railway (`glosador-listas`)** con sus propias tareas programadas (*crons*).
+**No es una disyuntiva entre Glosador CLI, WebApp y MCP**: los tres consumen el **mismo motor `lex_core.screening`** (cruce exacto por RFC/nombre + **coincidencia aproximada de nombres** para detectar homonimias y variaciones tipográficas). Además, la recolección periódica de fuentes externas (SAT, OFAC, ONU, UE, UK, PDN, Banco Mundial) opera de manera aislada de la ingesta del DOF y publica cortes inmutables firmados que `glosador sync lists` descarga bajo autenticación.
 
 ```mermaid
 flowchart LR
-    subgraph RAIL_EXT["Proyecto Railway Dedicado: glosador-listas (Fuentes Externas al DOF y Gacetas)"]
+    subgraph EXT["Infraestructura Aislada de Cortes Externos de Glosador"]
         direction TB
-        CR1["cron_sat_listas (69-B, 49 Bis, 69-B Bis, 69)"]
-        CR2["cron_ofac_sls (US Treasury SLS XML + Deltas)"]
-        CR3["cron_unsc_xml (ONU Consejo de Seguridad)"]
-        CR4["cron_pdn_s3 (SESNA S3S/S3P + SFP)"]
-        CR5["cron_bm_gafi (Banco Mundial + GAFI/REFIPRE)"]
-        SNAP["Cortes Inmutables Versionados (SHA-256 + indice normalizado)"]
+        CR1["Listas SAT CFF (69, 69-B, 69-B Bis, 49 Bis)"]
+        CR2["OFAC SDN/CONS + US CSL"]
+        CR3["ONU UNSC + UE FSF + UK OFSI"]
+        CR4["PDN SESNA (S3S/S3P) + SFP"]
+        CR5["Banco Mundial + BID + GAFI/REFIPRE"]
+        SNAP["Cortes Inmutables Firmados (glosador.watchlist_snapshot.v1)"]
         CR1 --> SNAP
         CR2 --> SNAP
         CR3 --> SNAP
@@ -195,17 +195,17 @@ flowchart LR
     ENGINE["Motor Compartido lex_core.screening (RFC exacto + Coincidencia aproximada + Riesgo pais)"]
     SNAP --> ENGINE
 
-    ENGINE -->|"glosador compliance check-screen (lote CRM local, 0 PII)"| P1["CLI Local (vivos check-screen + cite)"]
-    ENGINE -->|"Buscador de cumplimiento puntual o lote efimero"| P2["Glosador WebApp (Verificador de Listas y KYC + enlace al DOF)"]
-    ENGINE -->|"listas_verificar (exacto + aproximado para agentes web)"| P3["Glosador MCP"]
+    ENGINE -->|"glosador compliance check-screen / crm-serve (0 PII)"| P1["Glosador CLI y Sidecar"]
+    ENGINE -->|"Buscador puntual o lote efimero"| P2["Glosador WebApp (Verificador KYC + enlace al DOF)"]
+    ENGINE -->|"revision_kyc (exacto + aproximado para agentes)"| P3["Glosador MCP"]
 ```
 
 ### Cómo conviven las 3 puertas sobre el mismo motor de cruce
 
-- **CLI (`glosador compliance check-screen`)**: evalúa prospectos individuales o un CRM completo en local (`< 50 ms`, **0 PII a la nube**), reportando coincidencias exactas y aproximadas (umbral configurable).
+- **Glosador CLI y Sidecar (`glosador compliance check-screen` / `crm-serve`)**: evalúa prospectos individuales o un CRM completo en local (`< 50 ms`, **0 PII a la nube**), reportando coincidencias exactas y aproximadas (umbral configurable).
 - **Glosador WebApp ("Verificador de Listas y KYC")**: ofrece al abogado una interfaz visual eficiente para cruzar factureros SAT (`69-B`, `49 Bis`, `69-B Bis`, `69`) y sancionados con detección de nombres parecidos, enlazando al oficio oficial del DOF sin guardar datos personales del cliente.
-- **Glosador MCP (`listas_verificar`)**: expone el mismo cruce exacto y aproximado para agentes sin terminal.
-- **Aislamiento en Railway**: `glosador-listas` corre sus propios *crons* y publica cortes firmados; el núcleo de Glosador (DOF/leyes/gacetas estatales) nunca se bloquea ni contamina por fallos de fuentes o APIs externas.
+- **Glosador MCP (`revision_kyc`)**: expone el mismo cruce exacto y aproximado para agentes sin terminal.
+- **Aislamiento operativo**: los recolectores externos corren de forma independiente y publican cortes firmados; el núcleo normativo de Glosador (DOF/leyes/gacetas estatales) nunca se bloquea ni contamina por fallos de fuentes o APIs externas.
 
 ### Subtabla A — Las 4 Listas Oficiales del SAT (`CFF` corte 09-04-2026)
 

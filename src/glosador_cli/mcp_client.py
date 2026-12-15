@@ -225,14 +225,22 @@ class GlosadorMcpClient:
         api_key_env: str = "GLOSADOR_API_KEY",
         profile_name: str | None = None,
     ) -> None:
+        self._explicit_api_key = api_key is not None
+        self._api_key_env = api_key_env
+        self._profile_name = profile_name
+        self._transport = transport
+        self._refreshed_after_401 = False
         if api_key is not None:
             key = api_key.strip()
         else:
             key = (os.getenv(api_key_env, "").strip() or _read_dotenv_key(api_key_env)).strip()
+            self._uses_oauth = not bool(key)
             if not key:
                 from glosador_cli.auth import resolve_oauth_bearer
 
                 key = (resolve_oauth_bearer(profile_name, transport=transport) or "").strip()
+        if api_key is not None:
+            self._uses_oauth = False
         if not key:
             raise AuthError(
                 f"{api_key_env} no definida ni hay sesion OAuth activa (ejecuta 'glosador auth login')."
@@ -246,6 +254,24 @@ class GlosadorMcpClient:
         self._request_id = 0
         self._client = httpx.Client(timeout=_resolve_timeout(timeout), transport=transport)
 
+    def _try_refresh_oauth_401(self) -> bool:
+        if not self._uses_oauth or self._refreshed_after_401:
+            return False
+        self._refreshed_after_401 = True
+        from glosador_cli.auth import load_oauth_session, refresh_oauth_session
+
+        sess = load_oauth_session(profile_name=self._profile_name)
+        if sess is None or not sess.refresh_token:
+            return False
+        try:
+            updated = refresh_oauth_session(
+                sess, profile_name=self._profile_name, transport=self._transport
+            )
+        except Exception:
+            return False
+        self.api_key = updated.access_token
+        return True
+
     def __enter__(self) -> GlosadorMcpClient:
         return self
 
@@ -256,28 +282,32 @@ class GlosadorMcpClient:
         self._client.close()
 
     def _post(self, body: dict[str, Any], *, notification: bool = False) -> dict[str, Any]:
-        headers = {
-            "Accept": "application/json, text/event-stream",
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {self.api_key}",
-            "MCP-Protocol-Version": PROTOCOL_VERSION,
-        }
-        if self.session_id:
-            headers["Mcp-Session-Id"] = self.session_id
+        for _ in range(2):
+            headers = {
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.api_key}",
+                "MCP-Protocol-Version": PROTOCOL_VERSION,
+            }
+            if self.session_id:
+                headers["Mcp-Session-Id"] = self.session_id
 
-        try:
-            resp = self._client.post(self.endpoint, json=body, headers=headers)
-        except (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError) as exc:
-            raise SourceUnverifiableError(_redact(f"Error de red/timeout MCP: {exc}"), transient=True) from exc
-        except httpx.HTTPError as exc:
-            raise SourceUnverifiableError(_redact(f"Error de red MCP: {exc}")) from exc
+            try:
+                resp = self._client.post(self.endpoint, json=body, headers=headers)
+            except (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError) as exc:
+                raise SourceUnverifiableError(_redact(f"Error de red/timeout MCP: {exc}"), transient=True) from exc
+            except httpx.HTTPError as exc:
+                raise SourceUnverifiableError(_redact(f"Error de red MCP: {exc}")) from exc
 
-        sid = resp.headers.get("Mcp-Session-Id") or resp.headers.get("mcp-session-id")
-        if sid:
-            self.session_id = sid
+            sid = resp.headers.get("Mcp-Session-Id") or resp.headers.get("mcp-session-id")
+            if sid:
+                self.session_id = sid
 
-        if resp.status_code in (401, 403):
-            raise AuthError(_redact(f"Acceso denegado en Glosador (HTTP {resp.status_code})."))
+            if resp.status_code == 401 and self._try_refresh_oauth_401():
+                continue
+            if resp.status_code in (401, 403):
+                raise AuthError(_redact(f"Acceso denegado en Glosador (HTTP {resp.status_code})."))
+            break
         if resp.status_code == 429:
             raise AuthError(_redact("Limite de tasa o cuota excedido en Glosador (HTTP 429)."))
         if resp.status_code in (502, 503, 504):
@@ -542,8 +572,11 @@ def normalize_dof_consultar(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def normalize_dof_consultar_batch(raw: dict[str, Any]) -> dict[str, Any]:
-    """Normaliza resultados por consulta de dof_consultar_batch."""
-    results = raw.get("results") if isinstance(raw.get("results"), list) else []
+    """Normaliza resultados en lote de dof_consultar(consultas=...)."""
+    d = _unwrap_data(raw)
+    results = d.get("results") if isinstance(d.get("results"), list) else (
+        raw.get("results") if isinstance(raw.get("results"), list) else []
+    )
     items: list[dict[str, Any]] = []
     exitosas = 0
     fallidas = 0
@@ -579,9 +612,9 @@ def normalize_dof_consultar_batch(raw: dict[str, Any]) -> dict[str, Any]:
             )
     return {
         "ok": exitosas > 0 or len(items) == 0,
-        "total": raw.get("total", len(items)),
-        "exitosas": raw.get("exitosas", exitosas),
-        "fallidas": raw.get("fallidas", fallidas),
+        "total": d.get("total", raw.get("total", len(items))),
+        "exitosas": d.get("exitosas", raw.get("exitosas", exitosas)),
+        "fallidas": d.get("fallidas", raw.get("fallidas", fallidas)),
         "items": items,
     }
 
@@ -773,3 +806,12 @@ def normalize_cuenta_planes(raw: dict[str, Any]) -> dict[str, Any]:
 def normalize_feedback(raw: dict[str, Any]) -> dict[str, Any]:
     """Normaliza la confirmacion de feedback."""
     return {"ok": True, **_unwrap_data(raw)}
+
+
+def normalize_revision_kyc(raw: dict[str, Any]) -> dict[str, Any]:
+    """Normaliza respuesta individual o en lote de revision_kyc."""
+    d = _unwrap_data(raw)
+    if "error" in d and "severidad" not in d:
+        raise SourceUnverifiableError(str(d["error"]))
+    return {"ok": bool(d.get("ok", True)), **d}
+

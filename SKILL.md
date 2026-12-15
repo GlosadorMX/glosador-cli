@@ -1,13 +1,14 @@
 ---
 name: glosador-cli
-description: CLI compacto (v0.2.0) para consultar legislacion mexicana vigente y evaluar compliance inmobiliario local sin PII.
+description: Glosador CLI (v0.3.0, Apache-2.0) — consulta legislacion mexicana, KYC CFF/internacional, Sidecar cero-PII y verificador PQC ML-DSA-65 + Merkle SHA-384.
 ---
 
-# Glosador CLI (`glosador` `0.2.0`)
+# Glosador CLI (`glosador` `0.3.0`)
 
 1. **Descubre y diagnostica antes de adivinar**:
    - `glosador doctor` → diagnostico 100% offline de CLI, Python, perfil activo, Rulepack (`SHA-256` y vigencia), watchlists y API key (sin imprimir secretos).
-   - `glosador --version` (`-V`) → imprime JSON compacto con `version` (`0.2.0`) y `rulepack` activo.
+   - `glosador --version` (`-V`) → imprime JSON compacto con `version` (`0.3.0`) y `rulepack` activo.
+   - `glosador verify-cert <cert.json> --roots <glosador-keys.json>` → verificacion 100% offline PQC (`Ed25519 + ML-DSA-65` FIPS 204) y Merkle `SHA-384`.
    - `glosador schema` o `glosador schema <cmd>` → lista comandos y esquemas antes de armar un JSON o flags.
    - `glosador profile init|list|show|use` (y `--profile <nombre>` o `GLOSADOR_HOME`) → aisla postura, formato y `watchlists/latest.json` por despacho sin guardar secretos en disco.
 
@@ -28,8 +29,9 @@ description: CLI compacto (v0.2.0) para consultar legislacion mexicana vigente y
    - `glosador compliance check-privacidad --input examples/privacidad_kyc.json` → LFPDPPP / RLFPDPPP (aviso, consentimiento expreso y ARCO).
 
 4. **Autenticacion, sincronizacion y herramientas Glosador MCP**:
-   - Auth: `glosador auth login [--write]` (OAuth en navegador), `glosador auth status`, `glosador auth logout` — o `GLOSADOR_API_KEY` en entorno/`.env` para headless.
-   - `glosador sync lists --source <ruta_o_url> [--sha256 <hash>]` → guarda corte local de listas validando JSON y `SHA-256`.
+   - Auth: `glosador auth login [--write]` (OAuth 2.1 PKCE S256 `glosador-cli`), `glosador auth status`, `glosador auth logout` — o `GLOSADOR_API_KEY` en entorno/`.env` para headless.
+   - Sincronizacion autenticada: `glosador sync lists`, `glosador sync params`, `glosador sync rulepack <slug>`.
+   - KYC en vivo (`revision_kyc`): `glosador kyc revisar "<nombre>" --rfc <RFC>` (o `glosador listas verificar`).
    - Leyes: `ley buscar "<query>"`, `ley estructura <doc_id>`, `ley leer <doc_id> --art <num>`, `ley leer-batch <doc:art>...`.
    - DOF: `dof consultar "<query>"`, `dof consultar-batch --input <json|->`.
    - SJF: `juris consultar "<query>" | --registro <num> | --doc <id> --art <num>`.

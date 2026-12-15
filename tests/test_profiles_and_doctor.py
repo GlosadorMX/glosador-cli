@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -151,22 +152,30 @@ def test_profile_watchlist_and_stance_isolation(tmp_path: Path) -> None:
         home=home,
     ).returncode == 0
 
+    entries_a = [
+        {
+            "lista": "SAT_69B",
+            "rfc": "AISL900101AA1",
+            "nombre": "Cliente Aislado Despacho A SA de CV",
+            "estatus": "definitivo",
+            "oficio_dof": "500-05-2026-AISLADO",
+            "fecha_dof": "2026-12-01",
+            "aliases": [],
+            "fund_ref": "cff:69-B",
+        }
+    ]
+    entries_sha = hashlib.sha256(
+        json.dumps(entries_a, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    ).hexdigest()
     snapshot_a = tmp_path / "corte_a.json"
     snapshot_a.write_text(
         json.dumps(
             {
                 "schema_version": "glosador.watchlist_snapshot.v1",
                 "version": "2026.12.06-despacho-a",
-                "entries": [
-                    {
-                        "lista": "SAT_69B",
-                        "rfc": "AISL900101AA1",
-                        "nombre": "Cliente Aislado Despacho A SA de CV",
-                        "estado": "Definitivo",
-                        "oficio": "500-05-2026-AISLADO",
-                        "dof_fecha": "2026-12-01",
-                    }
-                ],
+                "generated_at_cdmx": "2026-12-06T12:00:00-06:00",
+                "sha256": entries_sha,
+                "entries": entries_a,
                 "jurisdicciones_riesgo": {},
             }
         ),
@@ -203,9 +212,17 @@ def test_profile_watchlist_and_stance_isolation(tmp_path: Path) -> None:
     assert hit_a.returncode == 2
     assert json.loads(hit_a.stdout)["code"] == "SCREEN_BLOCK_HIT"
 
-    # despacho_b NO ve el snapshot de despacho_a (limpio, exit 0)
-    clean_b = _run_cli(
+    # despacho_b tiene watchlists_mode='auto' sin corte sincronizado -> fail-closed exit 6
+    unsynced_b = _run_cli(
         ["--profile", "despacho_b", "compliance", "check-screen", "--input", str(target)],
+        home=home,
+    )
+    assert unsynced_b.returncode == 6
+    assert json.loads(unsynced_b.stdout)["code"] == "SOURCE_UNVERIFIABLE"
+
+    # Y pasando --watchlists demo explicitamente evalua sin ver el snapshot de despacho_a (exit 0)
+    clean_b = _run_cli(
+        ["--profile", "despacho_b", "compliance", "check-screen", "--input", str(target), "--watchlists", "demo"],
         home=home,
     )
     assert clean_b.returncode == 0

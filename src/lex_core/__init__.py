@@ -30,7 +30,13 @@ from lex_core.rulepack import (
     load_watchlist_bundle,
     verify_rulepack_bundle,
 )
-from lex_core.screening import extract_targets_from_crm, screen_target
+from lex_core.screening import (
+    WatchlistSearchIndex,
+    classify_match_severity,
+    extract_targets_from_crm,
+    normalize_rfc,
+    screen_target,
+)
 
 __all__ = [
     "BcEdge",
@@ -49,18 +55,21 @@ __all__ = [
     "TxInput",
     "TxPrevio",
     "WatchlistMatch",
+    "WatchlistSearchIndex",
     "assert_vigente",
     "check_bc",
     "check_fiscal",
     "check_nom247",
     "check_privacidad",
     "check_tx",
+    "classify_match_severity",
     "evaluate_crm_batch",
     "extract_targets_from_crm",
     "list_corpus_refs",
     "load_corpus_entry",
     "load_rulepack",
     "load_watchlist_bundle",
+    "normalize_rfc",
     "screen_target",
     "verify_rulepack_bundle",
 ]

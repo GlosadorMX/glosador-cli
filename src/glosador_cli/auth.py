@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from glosador_cli.profiles import get_glosador_home, validate_profile_name
 
 DEFAULT_OAUTH_ISSUER = "https://glosador.com.mx"
+DEFAULT_CLI_CLIENT_ID = "glosador-cli"
 DEFAULT_OAUTH_SCOPE = "mcp.read offline_access"
 WRITE_OAUTH_SCOPE = "mcp.read mcp.write offline_access"
 AUTH_SCHEMA_VERSION = "glosador.oauth_session.v1"
@@ -194,6 +195,8 @@ def run_loopback_login(
     issuer: str = DEFAULT_OAUTH_ISSUER,
     scope: str = DEFAULT_OAUTH_SCOPE,
     client_id: str | None = None,
+    use_dcr: bool = False,
+    resource: str | None = None,
     open_browser: bool = True,
     timeout: float = 180.0,
     transport: Any = None,
@@ -254,19 +257,22 @@ def run_loopback_login(
     try:
         with httpx.Client(timeout=20.0, transport=transport) as client:
             meta = discover_oauth_metadata(clean_issuer, client)
-            effective_cid = (
-                client_id.strip()
-                if client_id and client_id.strip()
-                else register_public_cli_client(
+            effective_resource = (resource or f"{clean_issuer}/mcp").strip()
+            if client_id and client_id.strip():
+                effective_cid = client_id.strip()
+            elif use_dcr:
+                effective_cid = register_public_cli_client(
                     meta["registration_endpoint"], redirect_uri, scope, client
                 )
-            )
+            else:
+                effective_cid = DEFAULT_CLI_CLIENT_ID
             auth_query = urlencode(
                 {
                     "response_type": "code",
                     "client_id": effective_cid,
                     "redirect_uri": redirect_uri,
                     "scope": scope,
+                    "resource": effective_resource,
                     "state": expected_state,
                     "code_challenge": challenge,
                     "code_challenge_method": "S256",
@@ -291,6 +297,7 @@ def run_loopback_login(
                     "redirect_uri": redirect_uri,
                     "client_id": effective_cid,
                     "code_verifier": verifier,
+                    "resource": effective_resource,
                 },
             )
             if token_resp.status_code >= 400:
@@ -409,3 +416,59 @@ def resolve_oauth_bearer(
         return refreshed.access_token
     except Exception:
         return None
+
+
+def authenticated_get(
+    url: str,
+    *,
+    profile_name: str | None = None,
+    api_key_env: str = "GLOSADOR_API_KEY",
+    etag: str | None = None,
+    require_auth: bool = False,
+    timeout: float = 20.0,
+    home: Path | None = None,
+    transport: Any = None,
+) -> tuple[int, bytes, dict[str, str]]:
+    """GET HTTPS con Bearer (API key u OAuth), If-None-Match y refresh 1x en HTTP 401."""
+    import httpx
+    from glosador_cli.mcp_client import _read_dotenv_key
+
+    env_token = (os.getenv(api_key_env, "").strip() or _read_dotenv_key(api_key_env)).strip()
+    uses_oauth = not bool(env_token)
+    token = env_token or (
+        resolve_oauth_bearer(profile_name=profile_name, home=home, transport=transport) or ""
+    ).strip()
+
+    if require_auth and not token:
+        raise PermissionError(
+            f"{api_key_env} no definida ni hay sesion OAuth activa (ejecuta 'glosador auth login')."
+        )
+
+    refreshed_once = False
+    with httpx.Client(timeout=timeout, transport=transport, follow_redirects=True) as client:
+        for _ in range(2):
+            headers: dict[str, str] = {"Accept": "application/json"}
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+            if etag and etag.strip():
+                headers["If-None-Match"] = etag.strip()
+            resp = client.get(url, headers=headers)
+            if resp.status_code == 401 and uses_oauth and not refreshed_once:
+                refreshed_once = True
+                sess = load_oauth_session(profile_name=profile_name, home=home)
+                if sess is not None and sess.refresh_token:
+                    try:
+                        updated = refresh_oauth_session(
+                            sess, profile_name=profile_name, home=home, transport=transport
+                        )
+                        token = updated.access_token
+                        continue
+                    except Exception:
+                        pass
+            if resp.status_code in (401, 403):
+                raise PermissionError(f"Acceso denegado en {url} (HTTP {resp.status_code}).")
+            if resp.status_code == 304:
+                return 304, b"", {k.lower(): v for k, v in resp.headers.items()}
+            resp.raise_for_status()
+            return resp.status_code, resp.content, {k.lower(): v for k, v in resp.headers.items()}
+    raise PermissionError(f"No se pudo autenticar descarga desde {url}.")

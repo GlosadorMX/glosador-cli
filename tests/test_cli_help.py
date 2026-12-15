@@ -30,11 +30,14 @@ GROUP_PATHS: list[list[str]] = [
     ["radar"],
     ["cuenta"],
     ["feedback"],
+    ["kyc"],
+    ["listas"],
 ]
 
 LEAF_PATHS: list[list[str]] = [
     ["doctor"],
     ["install-skill"],
+    ["verify-cert"],
     ["schema"],
     ["profile", "init"],
     ["profile", "list"],
@@ -53,6 +56,8 @@ LEAF_PATHS: list[list[str]] = [
     ["compliance", "check-privacidad"],
     ["compliance", "rulepack-verify"],
     ["sync", "lists"],
+    ["sync", "params"],
+    ["sync", "rulepack"],
     ["ley", "buscar"],
     ["ley", "estructura"],
     ["ley", "leer"],
@@ -66,6 +71,8 @@ LEAF_PATHS: list[list[str]] = [
     ["radar", "gestionar"],
     ["cuenta", "planes"],
     ["feedback", "enviar"],
+    ["kyc", "revisar"],
+    ["listas", "verificar"],
 ]
 
 ALL_HELP_PATHS: list[list[str]] = GROUP_PATHS + LEAF_PATHS
@@ -101,7 +108,7 @@ def test_bare_group_shows_help_exit_zero(cmd_path: list[str]) -> None:
     [
         ["compliance", "check-tx"],
         ["ley", "leer", "lfpiorpi"],
-        ["sync", "lists"],
+        ["sync", "rulepack"],
         ["--bandera-falsa"],
         ["compliance", "check-tx", "--falsa"],
         ["comando-inexistente"],

@@ -1,0 +1,16 @@
+{
+  "unidad_id": "TM-402",
+  "proyecto": "Torre Mirador",
+  "comprador": "Constructora Altiplano Dorado, S.A. de C.V.",
+  "rfc": "CAD210510XX9",
+  "fecha": "2026-12-13",
+  "monto_apartado_mxn": 350000.00,
+  "precio_total_mxn": 6500000.00,
+  "m2_construccion": 145.5,
+  "metodo_pago": "transferencia",
+  "es_preventa": true,
+  "folio_rpca": "RPCA-2026-00412",
+  "aviso_privacidad_aceptado": true,
+  "consentimiento_patrimonial": true,
+  "retracto_5d_aceptado": false
+}

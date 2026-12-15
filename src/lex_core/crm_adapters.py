@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 import csv
+from datetime import datetime, timedelta, timezone
 import io
 import json
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+try:
+    CDMX_TZ = ZoneInfo("America/Mexico_City")
+except ZoneInfoNotFoundError:
+    # Mexico City abolió el horario de verano (DOF 28-10-2022); UTC-06 fijo todo el año.
+    CDMX_TZ = timezone(timedelta(hours=-6))
 
 CRM_FORMATS: tuple[str, ...] = (
     "auto",
     "native",
+    "custom",
     "flat-json",
     "csv",
     "hubspot",
@@ -41,9 +50,11 @@ _PAYMENT_MAP: dict[str, str] = {
 }
 
 
-def _norm_date(value: Any) -> str:
+def _norm_date(value: Any, *, allow_today_default: bool = False) -> str:
     raw = str(value or "").strip()
     if not raw:
+        if allow_today_default:
+            return datetime.now(CDMX_TZ).date().isoformat()
         raise ValueError("Falta campo de fecha (fecha/closedate/CloseDate).")
     return raw[:10]
 
@@ -110,18 +121,122 @@ def _maybe_fiscal_input(row: dict[str, Any], fecha: str) -> dict[str, Any] | Non
     }
 
 
+def _maybe_nom247_input(row: dict[str, Any], fecha: str, cid: str, monto_mxn: float) -> dict[str, Any] | None:
+    if isinstance(row.get("nom247_input"), dict):
+        return dict(row["nom247_input"])
+    nom_keys = (
+        "es_preventa",
+        "folio_rpca",
+        "retracto_5d_aceptado",
+        "clausula_retracto_5d",
+        "carta_derechos_entregada",
+        "desglose_costos_mostrado",
+        "incluye_desglose_costos",
+        "licencia_construccion_vigente",
+    )
+    if not any(row.get(k) not in (None, "") for k in nom_keys):
+        return None
+    inmueble = str(
+        row.get("inmueble_ref")
+        or row.get("unidad_id")
+        or row.get("unidad")
+        or row.get("proyecto")
+        or cid
+    ).strip()
+    raw_precio = row.get("precio_total_mxn")
+    precio = _norm_float(raw_precio) if raw_precio not in (None, "") else max(monto_mxn, 1.0)
+    raw_m2 = row.get("m2_construccion")
+    m2 = _norm_float(raw_m2) if raw_m2 not in (None, "") else 1.0
+    aviso_raw = (
+        row.get("aviso_privacidad_entregado")
+        if row.get("aviso_privacidad_entregado") not in (None, "")
+        else row.get("aviso_privacidad_aceptado", row.get("aviso_privacidad_previo"))
+    )
+    retracto_raw = (
+        row.get("clausula_retracto_5d")
+        if row.get("clausula_retracto_5d") not in (None, "")
+        else row.get("retracto_5d_aceptado")
+    )
+    desglose_raw = (
+        row.get("incluye_desglose_costos")
+        if row.get("incluye_desglose_costos") not in (None, "")
+        else row.get("desglose_costos_mostrado")
+    )
+    return {
+        "fecha": fecha,
+        "inmueble_ref": inmueble,
+        "precio_total_mxn": precio,
+        "m2_construccion": m2,
+        "es_preventa": _norm_bool(row.get("es_preventa"), default=True),
+        "folio_rpca": str(row.get("folio_rpca") or "").strip(),
+        "clausula_retracto_5d": _norm_bool(retracto_raw, default=True),
+        "carta_derechos_entregada": _norm_bool(row.get("carta_derechos_entregada"), default=True),
+        "aviso_privacidad_entregado": _norm_bool(aviso_raw, default=True),
+        "incluye_desglose_costos": _norm_bool(desglose_raw, default=True),
+        "licencia_construccion_vigente": _norm_bool(row.get("licencia_construccion_vigente"), default=True),
+    }
+
+
+def _maybe_privacidad_input(row: dict[str, Any], fecha: str) -> dict[str, Any] | None:
+    if isinstance(row.get("privacidad_input"), dict):
+        return dict(row["privacidad_input"])
+    priv_keys = (
+        "aviso_privacidad_aceptado",
+        "aviso_privacidad_previo",
+        "consentimiento_patrimonial",
+        "consentimiento_expreso_patrimonial",
+        "mecanismo_arco_activo",
+        "transferencias_notario_aceptadas",
+        "clausula_transferencias_autoridad_notario",
+    )
+    if not any(row.get(k) not in (None, "") for k in priv_keys):
+        return None
+    aviso_raw = (
+        row.get("aviso_privacidad_previo")
+        if row.get("aviso_privacidad_previo") not in (None, "")
+        else row.get("aviso_privacidad_aceptado")
+    )
+    cons_raw = (
+        row.get("consentimiento_expreso_patrimonial")
+        if row.get("consentimiento_expreso_patrimonial") not in (None, "")
+        else row.get("consentimiento_patrimonial")
+    )
+    transf_raw = (
+        row.get("clausula_transferencias_autoridad_notario")
+        if row.get("clausula_transferencias_autoridad_notario") not in (None, "")
+        else row.get("transferencias_notario_aceptadas")
+    )
+    return {
+        "fecha": fecha,
+        "aviso_privacidad_previo": _norm_bool(aviso_raw, default=False),
+        "recaba_datos_patrimoniales_kyc": _norm_bool(row.get("recaba_datos_patrimoniales_kyc"), default=True),
+        "consentimiento_expreso_patrimonial": _norm_bool(cons_raw, default=True),
+        "clausula_transferencias_autoridad_notario": _norm_bool(transf_raw, default=True),
+        "mecanismo_arco_activo": _norm_bool(row.get("mecanismo_arco_activo"), default=True),
+        "retencion_pii_en_nube_terceros": _norm_bool(row.get("retencion_pii_en_nube_terceros"), default=False),
+        "revision_humana_decision_automatizada": _norm_bool(
+            row.get("revision_humana_decision_automatizada"), default=True
+        ),
+    }
+
+
 def _flat_record_to_cliente(
-    row: dict[str, Any], idx: int, *, default_activity: str
+    row: dict[str, Any], idx: int, *, default_activity: str, allow_today_default: bool = False
 ) -> dict[str, Any]:
     cid = str(
         row.get("id")
+        or row.get("apartado_id")
+        or row.get("unidad_id")
         or row.get("external_id")
         or row.get("deal_id")
         or row.get("cliente_id")
+        or row.get("folio")
         or f"CRM-{idx + 1}"
     ).strip()
     nombre = str(
         row.get("nombre_rimbombante")
+        or row.get("comprador")
+        or row.get("prospecto")
         or row.get("nombre")
         or row.get("name")
         or row.get("razon_social")
@@ -135,12 +250,16 @@ def _flat_record_to_cliente(
         or row.get("entidad")
         or "MX"
     ).strip()
-    fecha = _norm_date(row.get("fecha") or row.get("operation_date") or row.get("closedate"))
+    fecha = _norm_date(
+        row.get("fecha") or row.get("operation_date") or row.get("closedate"),
+        allow_today_default=allow_today_default,
+    )
     raw_monto = row.get("monto_mxn")
+    for alt_key in ("monto_apartado_mxn", "apartado_mxn", "monto", "amount"):
+        if raw_monto in (None, "") and row.get(alt_key) not in (None, ""):
+            raw_monto = row.get(alt_key)
     if raw_monto in (None, ""):
-        raw_monto = row.get("monto") if row.get("monto") not in (None, "") else row.get("amount")
-    if raw_monto in (None, ""):
-        raise ValueError(f"Registro {cid}: falta monto_mxn.")
+        raise ValueError(f"Registro {cid}: falta monto_mxn / monto_apartado_mxn.")
     monto_mxn = _norm_float(raw_monto)
 
     historial_raw = row.get("historial")
@@ -154,7 +273,9 @@ def _flat_record_to_cliente(
         "tx_input": {
             "fecha": fecha,
             "monto_mxn": monto_mxn,
-            "medio_pago": _norm_payment(row.get("medio_pago") or row.get("payment_method")),
+            "medio_pago": _norm_payment(
+                row.get("medio_pago") or row.get("metodo_pago") or row.get("forma_pago") or row.get("payment_method")
+            ),
             "tipo_actividad": _norm_activity(row.get("tipo_actividad"), default_activity),
             "historial": historial,
         },
@@ -164,9 +285,14 @@ def _flat_record_to_cliente(
     fiscal = _maybe_fiscal_input(row, fecha)
     if fiscal is not None:
         out["fiscal_input"] = fiscal
-    for passthrough in ("bc_graph", "nom247_input", "privacidad_input"):
-        if isinstance(row.get(passthrough), dict):
-            out[passthrough] = row[passthrough]
+    if isinstance(row.get("bc_graph"), dict):
+        out["bc_graph"] = row["bc_graph"]
+    nom247 = _maybe_nom247_input(row, fecha, cid, monto_mxn)
+    if nom247 is not None:
+        out["nom247_input"] = nom247
+    privacidad = _maybe_privacidad_input(row, fecha)
+    if privacidad is not None:
+        out["privacidad_input"] = privacidad
     return out
 
 
@@ -320,11 +446,24 @@ def normalize_crm_payload(
         return {"clientes": _salesforce_to_clientes(parsed, default_activity=default_activity)}, "salesforce"
     if resolved == "pipedrive":
         return {"clientes": _pipedrive_to_clientes(parsed, default_activity=default_activity)}, "pipedrive"
-    if resolved == "flat-json":
+    if resolved in {"flat-json", "custom"}:
         rows = parsed if isinstance(parsed, list) else [parsed]
         if not rows or not all(isinstance(r, dict) for r in rows):
-            raise ValueError("flat-json requiere un objeto o lista de objetos JSON.")
-        return {
-            "clientes": [_flat_record_to_cliente(r, i, default_activity=default_activity) for i, r in enumerate(rows)]
-        }, "flat-json"
+            raise ValueError(f"{resolved} requiere un objeto o lista de objetos JSON.")
+        return (
+            {
+                "clientes": [
+                    _flat_record_to_cliente(
+                        r,
+                        i,
+                        default_activity=default_activity,
+                        allow_today_default=(resolved == "custom" or any(
+                            k in r for k in ("monto_apartado_mxn", "apartado_mxn", "comprador", "unidad_id", "apartado_id")
+                        )),
+                    )
+                    for i, r in enumerate(rows)
+                ]
+            },
+            resolved,
+        )
     raise ValueError(f"Formato CRM no soportado '{crm_format}'.")

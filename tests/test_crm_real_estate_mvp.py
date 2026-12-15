@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import sys
 import threading
@@ -18,6 +21,8 @@ from lex_core.crm_adapters import normalize_crm_payload
 from lex_core.crm_audit import evaluate_crm_batch
 from lex_core.crm_server import create_crm_http_server
 from lex_core.rulepack import get_bundle_dir, load_rulepack, load_watchlist_bundle, verify_rulepack_bundle
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_profile_import_valid_sha_mismatch_and_invalid_threshold(tmp_path: Path, monkeypatch) -> None:
@@ -156,6 +161,7 @@ def test_check_crm_nom247_privacidad_early_alert_and_zero_pii_crm_patch(tmp_path
         "stance": "conservadora",
         "entity_role": "desarrollador",
         "crm_source": "hubspot",
+        "watchlists_mode": "demo",
         "internal_alert_pct": 80,
         "checks_enabled": ["pld_tx", "fiscal", "screening", "bc", "nom247", "privacidad"],
     }
@@ -247,7 +253,7 @@ def test_crm_serve_loopback_health_evaluate_and_rejects_public_bind() -> None:
         assert health["rulepack_version"] == rp.version
 
         # POST HubSpot JSON en mode=crm_only (cero compliance_channel / cero nombres)
-        hs_body = Path("examples/crm_hubspot_deal.json").read_bytes()
+        hs_body = (ROOT / "examples/crm_hubspot_deal.json").read_bytes()
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/v1/crm/evaluate?crm_format=hubspot&mode=crm_only",
             data=hs_body,
@@ -266,7 +272,7 @@ def test_crm_serve_loopback_health_evaluate_and_rejects_public_bind() -> None:
             assert "crm_patch" in it
 
         # POST CSV directo
-        csv_body = Path("examples/crm_leads_inmobiliarios.csv").read_bytes()
+        csv_body = (ROOT / "examples/crm_leads_inmobiliarios.csv").read_bytes()
         req_csv = urllib.request.Request(
             f"http://127.0.0.1:{port}/v1/crm/evaluate",
             data=csv_body,
@@ -283,3 +289,120 @@ def test_crm_serve_loopback_health_evaluate_and_rejects_public_bind() -> None:
         server.shutdown()
         server.server_close()
         t.join(timeout=2)
+
+
+def test_custom_xgcc_webhook_auth_private_bind_and_outbound_legal_hmac() -> None:
+    runner = CliRunner()
+    # --allow-private-bind sin --webhook-token debe fallar (exit 3)
+    no_tok = runner.invoke(
+        app,
+        ["compliance", "crm-serve", "--host", "0.0.0.0", "--port", "8765", "--allow-private-bind"],
+    )
+    assert no_tok.exit_code == 3
+    assert "webhook-token" in no_tok.stdout.lower()
+
+    # Receptor local del canal reservado de Legal (verifica firma HMAC-SHA256)
+    received_alerts: list[tuple[dict[str, str], bytes]] = []
+
+    class _LegalReceiver(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            n = int(self.headers.get("Content-Length") or "0")
+            raw = self.rfile.read(n)
+            hdrs = {k.lower(): v for k, v in self.headers.items()}
+            received_alerts.append((hdrs, raw))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"received":true}')
+
+    legal_srv = ThreadingHTTPServer(("127.0.0.1", 0), _LegalReceiver)
+    legal_port = legal_srv.server_address[1]
+    legal_thread = threading.Thread(target=legal_srv.serve_forever, daemon=True)
+    legal_thread.start()
+
+    bundle_dir = get_bundle_dir(None)
+    rp = load_rulepack(bundle_dir)
+    rp_meta = verify_rulepack_bundle(bundle_dir)
+    wl = load_watchlist_bundle(bundle_dir)
+
+    server = create_crm_http_server(
+        host="127.0.0.1",
+        port=0,
+        rp=rp,
+        watchlists=wl,
+        stance="conservadora",
+        profile_name="xgcc_piloto",
+        rulepack_meta=rp_meta,
+        webhook_token="xgcc_tok_secret_99",
+        legal_webhook_url=f"http://127.0.0.1:{legal_port}/alerts",
+        legal_webhook_secret="hmac_legal_key_77",
+    )
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        xgcc_raw = json.loads((ROOT / "examples/xgcc_apartado_webhook.json").read_text(encoding="utf-8"))
+        # Omitir fecha para probar default CDMX automático en payloads de apartado
+        xgcc_raw.pop("fecha", None)
+        body = json.dumps(xgcc_raw).encode("utf-8")
+
+        # 1) Sin token -> 401
+        req_unauth = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/crm/evaluate?crm_format=custom&mode=crm_only",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req_unauth, timeout=5)
+        assert exc_info.value.code == 401
+
+        # 2) Con Bearer token en mode=crm_only -> 200 al CRM (0 PII / 0 tip-off) + alerta firmada a Legal
+        req_ok = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/crm/evaluate?crm_format=custom&mode=crm_only",
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": "Bearer xgcc_tok_secret_99",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req_ok, timeout=5) as resp:
+            assert resp.status == 200
+            crm_res = json.loads(resp.read().decode("utf-8"))
+
+        assert crm_res["crm_format"] == "custom"
+        assert crm_res["total"] == 1
+        assert crm_res["crm_patch"]["external_id"] == "TM-402"
+        assert crm_res["crm_patch"]["glosador_gate_status"] in ("BLOCKED", "REVIEW")
+        assert crm_res["legal_alerts_sent"] == 1
+        crm_dump = json.dumps(crm_res)
+        for forbidden in ("Constructora Altiplano", "CAD210510XX9", "NOM247", "PRIVACIDAD", "SAT_", "OFAC", "SCREEN_"):
+            assert forbidden not in crm_dump
+
+        # 3) Verificar payload recibido por Legal + firma HMAC-SHA256 válida + glosador_links
+        assert len(received_alerts) == 1
+        hdrs, alert_bytes = received_alerts[0]
+        expected_sig = "sha256=" + hmac.new(
+            b"hmac_legal_key_77", alert_bytes, hashlib.sha256
+        ).hexdigest()
+        assert hdrs.get("x-glosador-signature-256") == expected_sig
+        alert_json = json.loads(alert_bytes.decode("utf-8"))
+        assert alert_json["schema_version"] == "glosador.compliance_alert.v1"
+        assert alert_json["external_id"] == "TM-402"
+        ch = alert_json["compliance_channel"]
+        assert "SCREEN_REVIEW_HIT" in ch["codes"]
+        assert "NOM247_INCOMPLETO" in ch["codes"]
+        assert len(ch["matches"]) >= 1
+        assert len(ch["glosador_links"]) >= 1
+        assert all(link["url"].startswith("https://glosador.com.mx") for link in ch["glosador_links"])
+        assert len(ch["actions"]) >= 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        t.join(timeout=2)
+        legal_srv.shutdown()
+        legal_srv.server_close()
+        legal_thread.join(timeout=2)

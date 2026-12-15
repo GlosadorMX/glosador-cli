@@ -4,15 +4,38 @@ build-backend = "hatchling.build"
 
 [project]
 name = "glosador-cli"
-version = "0.2.0"
-description = "CLI compacto para agentes de IA y motor determinista local de compliance inmobiliario"
-readme = "SKILL.md"
-requires-python = ">=3.12"
+version = "0.3.0"
+description = "Glosador CLI — cliente oficial Open Source, Sidecar CRM cero-PII y verificador post-cuántico (FIPS 204 + SHA-384)"
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">=3.11"
+authors = [
+  {name = "Glosador", email = "soporte@glosador.com.mx"},
+]
+keywords = ["glosador", "legaltech", "mexico", "kyc", "pld", "post-quantum", "ml-dsa", "mcp"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Legal Industry",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Security :: Cryptography",
+]
 dependencies = [
   "typer>=0.12",
   "pydantic>=2.7",
   "httpx>=0.27",
+  "cryptography>=50.0",
 ]
+
+[project.urls]
+Homepage = "https://glosador.com.mx"
+Repository = "https://github.com/GlosadorMX/glosador-cli"
+Documentation = "https://glosador.com.mx/mcp"
+Security = "https://github.com/GlosadorMX/glosador-cli/blob/master/SECURITY.md"
 
 [project.optional-dependencies]
 dev = [

@@ -84,19 +84,32 @@ def load_corpus_entry(ref: str, rp_dir: Path | None = None) -> CorpusEntry:
     return entry
 
 
+class SnapshotNotSyncedError(FileNotFoundError):
+    """Error fail-closed cuando se solicita --watchlists auto sin corte sincronizado."""
+
+
 def load_watchlist_bundle(
     rp_dir: Path | None = None,
     watchlists_path: Path | None = None,
     *,
     auto_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Carga listas locales: ruta explicita, 'auto' (ruta aislada o ~/.glosador) o demo."""
+    """Carga listas locales: ruta explicita, 'auto' (fail-closed sin corte real) o demo."""
     if watchlists_path is not None:
-        if str(watchlists_path) == "auto":
+        raw_arg = str(watchlists_path)
+        if raw_arg == "auto":
             synced = auto_path if auto_path is not None else (Path.home() / ".glosador" / "watchlists" / "latest.json")
-            if synced.is_file():
-                return json.loads(synced.read_text(encoding="utf-8"))
-        else:
+            if not synced.is_file():
+                raise SnapshotNotSyncedError(
+                    f"Sin corte sincronizado en {synced}. Ejecuta 'glosador sync lists' o pasa '--watchlists demo'."
+                )
+            parsed = json.loads(synced.read_text(encoding="utf-8"))
+            if parsed.get("schema_version") == "glosador.watchlist_snapshot.v1":
+                from lex_core.watchlists import validate_snapshot
+
+                validate_snapshot(parsed)
+            return parsed
+        if raw_arg != "demo":
             return json.loads(watchlists_path.read_text(encoding="utf-8"))
     bundle_dir = get_bundle_dir(rp_dir)
     manifest = _load_manifest(bundle_dir)

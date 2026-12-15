@@ -93,22 +93,27 @@ def test_check_crm_unified_offline(monkeypatch) -> None:
 
 def test_sync_lists_local_and_sha256(monkeypatch, tmp_path: Path) -> None:
     _block_network(monkeypatch)
+    entries = [
+        {
+            "lista": "SAT_69B",
+            "estatus": "definitivo",
+            "rfc": "TEST99010169B",
+            "nombre": "Empresa Fantasma Snapshot SA de CV",
+            "aliases": [],
+            "oficio_dof": "500-05-TEST",
+            "fund_ref": "cff:69-B",
+        }
+    ]
+    entries_sha = hashlib.sha256(
+        json.dumps(entries, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    ).hexdigest()
     snap = {
         "schema_version": "glosador.watchlist_snapshot.v1",
         "version": "2026.12.05",
         "generated_at_cdmx": "2026-12-05T19:00:00-06:00",
+        "sha256": entries_sha,
         "jurisdicciones_riesgo": {},
-        "entries": [
-            {
-                "lista": "SAT_69B",
-                "estatus": "definitivo",
-                "rfc": "TEST99010169B",
-                "nombre": "Empresa Fantasma Snapshot SA de CV",
-                "aliases": [],
-                "oficio_dof": "500-05-TEST",
-                "fund_ref": "cff:69-B",
-            }
-        ],
+        "entries": entries,
     }
     raw_bytes = json.dumps(snap).encode("utf-8")
     good_sha = hashlib.sha256(raw_bytes).hexdigest()

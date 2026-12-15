@@ -160,6 +160,23 @@ def default_watchlists_path(profile_name: str | None = None, home: Path | None =
     return (home or get_glosador_home()) / "watchlists" / "latest.json"
 
 
+def default_parameters_path(profile_name: str | None = None, home: Path | None = None) -> Path:
+    """Ruta por defecto de parametros bitemporales sincronizados."""
+    if profile_name is not None:
+        return profile_dir(profile_name, home) / "parameters" / "latest.json"
+    return (home or get_glosador_home()) / "parameters" / "latest.json"
+
+
+def default_synced_rulepack_path(
+    slug: str, profile_name: str | None = None, home: Path | None = None
+) -> Path:
+    """Ruta local de un rulepack descargado bajo autenticacion."""
+    safe_slug = validate_profile_name(slug)
+    if profile_name is not None:
+        return profile_dir(profile_name, home) / "rulepacks" / f"{safe_slug}.json"
+    return (home or get_glosador_home()) / "rulepacks" / f"{safe_slug}.json"
+
+
 def get_active_profile_name(home: Path | None = None) -> str | None:
     pointer = _active_pointer_path(home)
     if not pointer.is_file():

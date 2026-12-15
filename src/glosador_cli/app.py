@@ -9,12 +9,11 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+import click
+import click.exceptions as click_exceptions
 import typer
 import typer.core
 from pydantic import ValidationError
-
-click = typer.core._click
-click_exceptions = typer._click.exceptions
 
 from glosador_cli import __version__
 from glosador_cli.contract import ExitCode, emit, emit_error, ensure_utf8_stdio
@@ -23,6 +22,8 @@ from glosador_cli.profiles import (
     DEFAULT_MCP_URL,
     UserProfile,
     check_api_key_configured,
+    default_parameters_path,
+    default_synced_rulepack_path,
     default_watchlists_path,
     get_active_profile_name,
     get_glosador_home,
@@ -53,6 +54,7 @@ from lex_core.nom247_privacidad import check_nom247, check_privacidad
 from lex_core.rulepack import (
     DEFAULT_VERSION,
     RulepackStaleError,
+    SnapshotNotSyncedError,
     get_bundle_dir,
     list_corpus_refs,
     load_corpus_entry,
@@ -165,10 +167,12 @@ compliance_app = typer.Typer(
     **_TYPER_KW,
 )
 sync_app = typer.Typer(
-    help="Sincronizacion local de cortes de listas publicas con validacion SHA-256.",
+    help="Sincronizacion local de cortes firmados de listas, parametros y rulepacks.",
     epilog=_epilog([
+        "glosador sync lists",
         "glosador sync lists --source corte.json --sha256 <hash>",
-        "glosador sync lists --source https://.../latest.json",
+        "glosador sync params",
+        "glosador sync rulepack desarrolladora_norte",
     ]),
     **_TYPER_KW,
 )
@@ -601,6 +605,8 @@ def cmd_check_screen(
     wl_arg, auto_dest = _resolve_watchlists_args(watchlists, prof)
     try:
         wl_data = load_watchlist_bundle(bundle_dir, wl_arg, auto_path=auto_dest)
+    except SnapshotNotSyncedError as exc:
+        emit_error("SOURCE_UNVERIFIABLE", str(exc), ExitCode.SOURCE_UNVERIFIABLE, fmt=resolved_fmt)
     except (OSError, ValueError) as exc:
         emit_error("INVALID_WATCHLIST", f"Watchlist invalida: {exc}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
 
@@ -789,6 +795,8 @@ def cmd_check_crm(
     wl_arg, auto_dest = _resolve_watchlists_args(watchlists, prof)
     try:
         wl_data = load_watchlist_bundle(bundle_dir, wl_arg, auto_path=auto_dest)
+    except SnapshotNotSyncedError as exc:
+        emit_error("SOURCE_UNVERIFIABLE", str(exc), ExitCode.SOURCE_UNVERIFIABLE, fmt=resolved_fmt)
     except (OSError, ValueError) as exc:
         emit_error("INVALID_WATCHLIST", f"Watchlist invalida: {exc}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
 
@@ -829,34 +837,68 @@ def cmd_check_crm(
 
 @compliance_app.command(
     "crm-serve",
-    short_help="Puente HTTP local (127.0.0.1) para evaluacion CRM.",
+    short_help="Puente HTTP / Sidecar de webhook para evaluacion CRM.",
     epilog=_epilog([
         "glosador compliance crm-serve --port 8765",
         "glosador compliance crm-serve --profile desarrolladora_norte --port 8765",
+        "glosador compliance crm-serve --host 0.0.0.0 --allow-private-bind --webhook-token $env:GLOSADOR_CRM_WEBHOOK_TOKEN",
     ]),
 )
 def cmd_crm_serve(
     ctx: typer.Context,
-    host: str = typer.Option("127.0.0.1", "--host", help="Host local loopback (127.0.0.1, localhost o ::1)."),
-    port: int = typer.Option(8765, "--port", help="Puerto TCP local."),
+    host: str = typer.Option("127.0.0.1", "--host", help="Host de escucha (127.0.0.1 por defecto; 0.0.0.0 requiere --allow-private-bind y token)."),
+    port: int = typer.Option(8765, "--port", help="Puerto TCP."),
+    allow_private_bind: bool = typer.Option(
+        False,
+        "--allow-private-bind",
+        help="Permite escuchar en red privada de contenedor (ej. 0.0.0.0) exigiendo token Bearer.",
+    ),
+    webhook_token: str | None = typer.Option(
+        None,
+        "--webhook-token",
+        envvar="GLOSADOR_CRM_WEBHOOK_TOKEN",
+        help="Token Bearer requerido en POST /v1/crm/evaluate (obligatorio fuera de loopback).",
+    ),
+    legal_webhook_url: str | None = typer.Option(
+        None,
+        "--legal-webhook-url",
+        envvar="GLOSADOR_LEGAL_WEBHOOK_URL",
+        help="Webhook HTTPS privado de Legal/Cumplimiento para despachar alertas REVIEW/BLOCKED.",
+    ),
+    legal_webhook_secret: str | None = typer.Option(
+        None,
+        "--legal-webhook-secret",
+        envvar="GLOSADOR_LEGAL_WEBHOOK_SECRET",
+        help="Secreto HMAC-SHA256 opcional para firmar alertas enviadas a Legal (X-Glosador-Signature-256).",
+    ),
     stance: PolicyStance | None = typer.Option(None, "--stance", help="Postura: conservadora o literal."),
     watchlists: Path | None = typer.Option(None, "--watchlists", help="Indice JSON de listas locales o 'auto'."),
     threshold: float | None = typer.Option(None, "--threshold", help="Umbral fuzzy de similitud (0.0 a 1.0)."),
     rulepack: Path | None = typer.Option(None, "--rulepack", help="Rulepack local."),
     format: str | None = typer.Option(None, "--format", help="Formato de error/recibo: json-min o json."),
 ) -> None:
-    """Inicia un puente HTTP local loopback (0 red saliente, 0 PII en la nube) para webhooks/CRM."""
+    """Inicia el servidor de webhook CRM (loopback local o sidecar Docker autenticado en red privada)."""
     o = _opts(ctx)
     pre_fmt = _pick(format, o.fmt)
     prof, _ = _resolve_profile_or_exit(o, fmt=pre_fmt)
     resolved_fmt = _resolve_fmt(format, o, prof)
+    clean_token = (webhook_token or "").strip()
     if not is_loopback_host(host):
-        emit_error(
-            "INVALID_INPUT",
-            "Por privacidad (LFPDPPP / 0 PII fuera del perimetro), crm-serve solo escucha en loopback (127.0.0.1/localhost).",
-            ExitCode.INVALID_INPUT,
-            fmt=resolved_fmt,
-        )
+        if not allow_private_bind:
+            emit_error(
+                "INVALID_INPUT",
+                "Por privacidad (LFPDPPP / 0 PII fuera del perimetro), crm-serve solo escucha en loopback (127.0.0.1/localhost). "
+                "Para sidecar privado usa --allow-private-bind con --webhook-token.",
+                ExitCode.INVALID_INPUT,
+                fmt=resolved_fmt,
+            )
+        if not clean_token:
+            emit_error(
+                "INVALID_INPUT",
+                "Para escuchar fuera de loopback (--allow-private-bind) es obligatorio definir --webhook-token o GLOSADOR_CRM_WEBHOOK_TOKEN.",
+                ExitCode.INVALID_INPUT,
+                fmt=resolved_fmt,
+            )
 
     resolved_rp = _resolve_rp(rulepack, o, prof)
     resolved_stance: PolicyStance = stance or (prof.stance if prof is not None else "conservadora")
@@ -879,6 +921,8 @@ def cmd_crm_serve(
     wl_arg, auto_dest = _resolve_watchlists_args(watchlists, prof)
     try:
         wl_data = load_watchlist_bundle(bundle_dir, wl_arg, auto_path=auto_dest)
+    except SnapshotNotSyncedError as exc:
+        emit_error("SOURCE_UNVERIFIABLE", str(exc), ExitCode.SOURCE_UNVERIFIABLE, fmt=resolved_fmt)
     except (OSError, ValueError) as exc:
         emit_error("INVALID_WATCHLIST", f"Watchlist invalida: {exc}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
 
@@ -895,9 +939,13 @@ def cmd_crm_serve(
             default_activity=default_activity,
             profile_name=prof.name if prof is not None else None,
             rulepack_meta=rp_meta,
+            allow_private_bind=allow_private_bind,
+            webhook_token=clean_token or None,
+            legal_webhook_url=legal_webhook_url,
+            legal_webhook_secret=legal_webhook_secret,
         )
-    except OSError as exc:
-        emit_error("INVALID_INPUT", f"No se pudo abrir socket local: {exc}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+    except (OSError, ValueError) as exc:
+        emit_error("INVALID_INPUT", f"No se pudo iniciar crm-serve: {exc}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
 
     actual_host, actual_port = server.server_address[:2]
     startup = {
@@ -1018,17 +1066,74 @@ def cmd_rulepack_verify(
     emit(report, exit_code=ExitCode.OK, fmt=resolved_fmt, fields=resolved_fields, out=resolved_out)
 
 
+DEFAULT_WATCHLISTS_URL = "https://glosador.com.mx/api/cli/watchlists/latest.json"
+DEFAULT_PARAMETERS_URL = "https://glosador.com.mx/api/cli/parameters/latest.json"
+DEFAULT_RULEPACK_URL_TPL = "https://glosador.com.mx/api/cli/rulepacks/{slug}/latest.json"
+
+
+def _fetch_sync_bytes(
+    source: str,
+    *,
+    dest_path: Path,
+    prof: UserProfile | None,
+    fmt: str | None,
+) -> tuple[bytes | None, dict[str, str], str]:
+    """Lee bytes desde ruta local o descarga HTTPS autenticado (con ETag y refresh 1x en 401)."""
+    if source.startswith(("http://", "https://")):
+        import httpx
+        from glosador_cli.auth import authenticated_get
+
+        etag_path = dest_path.with_suffix(dest_path.suffix + ".etag")
+        cached_etag = etag_path.read_text(encoding="utf-8").strip() if (dest_path.is_file() and etag_path.is_file()) else None
+        require_auth = "glosador.com.mx" in source.lower()
+        api_key_env = prof.api_key_env if prof else "GLOSADOR_API_KEY"
+        try:
+            status, raw_bytes, headers = authenticated_get(
+                source,
+                profile_name=prof.name if prof else None,
+                api_key_env=api_key_env,
+                etag=cached_etag,
+                require_auth=require_auth,
+                timeout=30.0,
+            )
+        except PermissionError as exc:
+            emit_error("AUTH_ERROR", str(exc), ExitCode.AUTH_ERROR, fmt=fmt)
+        except httpx.HTTPError as exc:
+            emit_error("SOURCE_UNVERIFIABLE", f"Error descargando recurso: {exc}", ExitCode.SOURCE_UNVERIFIABLE, fmt=fmt)
+        if status == 304:
+            return None, headers, "not_modified"
+        return raw_bytes, headers, "http"
+
+    src_path = Path(source)
+    if not src_path.is_file():
+        emit_error("INVALID_INPUT", f"Archivo no encontrado: {source}", ExitCode.INVALID_INPUT, fmt=fmt)
+    return src_path.read_bytes(), {}, "local"
+
+
+def _store_etag_header(dest_path: Path, headers: dict[str, str]) -> None:
+    etag_val = (headers.get("etag") or "").strip()
+    if etag_val:
+        etag_path = dest_path.with_suffix(dest_path.suffix + ".etag")
+        etag_path.parent.mkdir(parents=True, exist_ok=True)
+        etag_path.write_text(etag_val, encoding="utf-8")
+
+
 @sync_app.command(
     "lists",
-    short_help="Descarga/copia corte de listas validando SHA-256.",
+    short_help="Descarga/copia corte de listas validando SHA-256 y contrato.",
     epilog=_epilog([
+        "glosador sync lists",
         "glosador sync lists --source corte.json --sha256 <hash>",
-        "glosador sync lists --source https://.../latest.json --dest ~/.glosador/watchlists/latest.json",
+        "glosador sync lists --source https://glosador.com.mx/api/cli/watchlists/latest.json --dest ~/.glosador/watchlists/latest.json",
     ]),
 )
 def cmd_sync_lists(
     ctx: typer.Context,
-    source: str = typer.Option(..., "--source", help="Ruta JSON local o URL HTTP/HTTPS de snapshot."),
+    source: str = typer.Option(
+        DEFAULT_WATCHLISTS_URL,
+        "--source",
+        help="URL HTTPS o ruta JSON local de glosador.watchlist_snapshot.v1.",
+    ),
     dest: Path | None = typer.Option(
         None, "--dest", help="Destino local (default ~/.glosador/watchlists/latest.json)."
     ),
@@ -1037,8 +1142,9 @@ def cmd_sync_lists(
     fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
     out: Path | None = typer.Option(None, "--out", help="Guarda recibo en disco."),
 ) -> None:
-    """Descarga o copia un corte inmutable de listas validando JSON y SHA-256."""
+    """Descarga (con OAuth/API key) o copia un corte de listas validando SHA-256 y contrato estricto."""
     import hashlib
+    from lex_core.watchlists import install_snapshot, validate_snapshot
 
     o = _opts(ctx)
     pre_fmt = _pick(format, o.fmt)
@@ -1048,26 +1154,36 @@ def cmd_sync_lists(
     resolved_out = _pick(out, o.out)
     target_dest = dest or default_watchlists_path(prof.name if prof else None)
 
-    if source.startswith(("http://", "https://")):
-        import httpx
+    raw_bytes, headers, origin_kind = _fetch_sync_bytes(
+        source, dest_path=target_dest, prof=prof, fmt=resolved_fmt
+    )
+    if origin_kind == "not_modified":
+        cached_bytes = target_dest.read_bytes()
+        cached_sha = hashlib.sha256(cached_bytes).hexdigest()
+        cached_parsed = json.loads(cached_bytes.decode("utf-8"))
+        emit(
+            {
+                "ok": True,
+                "not_modified": True,
+                "profile": prof.name if prof else None,
+                "version": str(cached_parsed.get("version", "")),
+                "entries_count": len(cached_parsed.get("entries", [])),
+                "sha256": cached_sha,
+                "saved": str(target_dest),
+            },
+            exit_code=ExitCode.OK,
+            fmt=resolved_fmt,
+            fields=resolved_fields,
+            out=resolved_out,
+        )
 
-        try:
-            resp = httpx.get(source, timeout=20.0)
-            resp.raise_for_status()
-            raw_bytes = resp.content
-        except httpx.HTTPError as exc:
-            emit_error("SOURCE_UNVERIFIABLE", f"Error descargando snapshot: {exc}", ExitCode.SOURCE_UNVERIFIABLE, fmt=resolved_fmt)
-    else:
-        src_path = Path(source)
-        if not src_path.is_file():
-            emit_error("INVALID_INPUT", f"Archivo no encontrado: {source}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
-        raw_bytes = src_path.read_bytes()
-
+    assert raw_bytes is not None
     actual_sha = hashlib.sha256(raw_bytes).hexdigest()
-    if sha256.strip() and actual_sha.lower() != sha256.strip().lower():
+    expected_sha = sha256.strip() or headers.get("x-snapshot-file-sha256", "").strip()
+    if expected_sha and actual_sha.lower() != expected_sha.lower():
         emit_error(
             "SOURCE_UNVERIFIABLE",
-            f"SHA-256 invalido: esperado {sha256.strip()}, obtenido {actual_sha}",
+            f"SHA-256 invalido: esperado {expected_sha}, obtenido {actual_sha}",
             ExitCode.SOURCE_UNVERIFIABLE,
             fmt=resolved_fmt,
         )
@@ -1077,22 +1193,212 @@ def cmd_sync_lists(
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         emit_error("INVALID_INPUT", f"Snapshot JSON invalido: {exc}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
 
-    if not isinstance(parsed, dict) or not isinstance(parsed.get("entries"), list):
-        emit_error("INVALID_INPUT", "El snapshot debe incluir objeto con lista 'entries'.", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
-    sv = parsed.get("schema_version")
-    if sv is not None and sv != "glosador.watchlist_snapshot.v1":
-        emit_error("INVALID_INPUT", f"schema_version no soportada: {sv}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+    try:
+        validate_snapshot(parsed)
+    except ValueError as exc:
+        code = "SOURCE_UNVERIFIABLE" if "SHA" in str(exc) else "INVALID_INPUT"
+        exit_c = ExitCode.SOURCE_UNVERIFIABLE if code == "SOURCE_UNVERIFIABLE" else ExitCode.INVALID_INPUT
+        emit_error(code, f"Contrato watchlist_snapshot invalido: {exc}", exit_c, fmt=resolved_fmt)
 
-    target_dest.parent.mkdir(parents=True, exist_ok=True)
-    target_dest.write_bytes(raw_bytes)
+    install_snapshot(target_dest, raw_bytes)
+    _store_etag_header(target_dest, headers)
     emit(
         {
             "ok": True,
+            "not_modified": False,
             "profile": prof.name if prof else None,
             "version": str(parsed.get("version", "")),
+            "generated_at_cdmx": str(parsed.get("generated_at_cdmx", "")),
             "entries_count": len(parsed["entries"]),
             "sha256": actual_sha,
             "saved": str(target_dest),
+        },
+        exit_code=ExitCode.OK,
+        fmt=resolved_fmt,
+        fields=resolved_fields,
+        out=resolved_out,
+    )
+
+
+@sync_app.command(
+    "params",
+    short_help="Descarga/copia parametros bitemporales (UMA, UDI, SMG, FIX, LFD).",
+    epilog=_epilog([
+        "glosador sync params",
+        "glosador sync params --source params_snapshot.json --sha384 <hash>",
+    ]),
+)
+def cmd_sync_params(
+    ctx: typer.Context,
+    source: str = typer.Option(
+        DEFAULT_PARAMETERS_URL,
+        "--source",
+        help="URL HTTPS o ruta JSON local de glosador.parameter_snapshot.v1.",
+    ),
+    dest: Path | None = typer.Option(
+        None, "--dest", help="Destino local (default ~/.glosador/parameters/latest.json)."
+    ),
+    sha384: str = typer.Option("", "--sha384", help="SHA-384 esperado del archivo opcional."),
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda recibo en disco."),
+) -> None:
+    """Sincroniza cortes bitemporales de indicadores oficiales (Banxico/INEGI/DOF/LFD)."""
+    import hashlib
+    from lex_core.parameters import ParameterError, validate_parameter_snapshot
+    from lex_core.watchlists import install_snapshot
+
+    o = _opts(ctx)
+    pre_fmt = _pick(format, o.fmt)
+    prof, _ = _resolve_profile_or_exit(o, fmt=pre_fmt)
+    resolved_fmt = _resolve_fmt(format, o, prof)
+    resolved_fields = _pick(fields, o.fields)
+    resolved_out = _pick(out, o.out)
+    target_dest = dest or default_parameters_path(prof.name if prof else None)
+
+    raw_bytes, headers, origin_kind = _fetch_sync_bytes(
+        source, dest_path=target_dest, prof=prof, fmt=resolved_fmt
+    )
+    if origin_kind == "not_modified":
+        cached_bytes = target_dest.read_bytes()
+        cached_parsed = json.loads(cached_bytes.decode("utf-8"))
+        emit(
+            {
+                "ok": True,
+                "not_modified": True,
+                "profile": prof.name if prof else None,
+                "version": str(cached_parsed.get("version", "")),
+                "series_count": len(cached_parsed.get("series", {})),
+                "sha384": hashlib.sha384(cached_bytes).hexdigest(),
+                "saved": str(target_dest),
+            },
+            exit_code=ExitCode.OK,
+            fmt=resolved_fmt,
+            fields=resolved_fields,
+            out=resolved_out,
+        )
+
+    assert raw_bytes is not None
+    actual_sha384 = hashlib.sha384(raw_bytes).hexdigest()
+    expected_sha384 = sha384.strip() or headers.get("x-snapshot-file-sha384", "").strip()
+    if expected_sha384 and actual_sha384.lower() != expected_sha384.lower():
+        emit_error(
+            "SOURCE_UNVERIFIABLE",
+            f"SHA-384 invalido en parametros: esperado {expected_sha384}, obtenido {actual_sha384}",
+            ExitCode.SOURCE_UNVERIFIABLE,
+            fmt=resolved_fmt,
+        )
+
+    try:
+        parsed = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        emit_error("INVALID_INPUT", f"Parametros JSON invalido: {exc}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+
+    try:
+        validate_parameter_snapshot(parsed)
+    except ParameterError as exc:
+        emit_error("INVALID_INPUT", f"Contrato parameter_snapshot invalido: {exc}", ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+
+    install_snapshot(target_dest, raw_bytes)
+    _store_etag_header(target_dest, headers)
+    emit(
+        {
+            "ok": True,
+            "not_modified": False,
+            "profile": prof.name if prof else None,
+            "version": str(parsed.get("version", "")),
+            "generated_at_cdmx": str(parsed.get("generated_at_cdmx", "")),
+            "series_count": len(parsed.get("series", {})),
+            "sha384": actual_sha384,
+            "saved": str(target_dest),
+        },
+        exit_code=ExitCode.OK,
+        fmt=resolved_fmt,
+        fields=resolved_fields,
+        out=resolved_out,
+    )
+
+
+@sync_app.command(
+    "rulepack",
+    short_help="Descarga e importa rulepack vertical autenticado.",
+    epilog=_epilog([
+        "glosador sync rulepack desarrolladora_norte",
+        "glosador sync rulepack mi_rulepack --overwrite",
+    ]),
+)
+def cmd_sync_rulepack(
+    ctx: typer.Context,
+    slug: str = typer.Argument(..., help="Slug del rulepack en Glosador."),
+    source: str | None = typer.Option(
+        None,
+        "--source",
+        help="URL HTTPS alternativa (default https://glosador.com.mx/api/cli/rulepacks/<slug>/latest.json).",
+    ),
+    overwrite: bool = typer.Option(True, "--overwrite/--no-overwrite", help="Actualiza el perfil local si ya existe."),
+    activate: bool = typer.Option(True, "--activate/--no-activate", help="Activa el perfil tras sincronizar."),
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min o json."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda recibo en disco."),
+) -> None:
+    """Descarga un Rulepack vertical desde Glosador (bajo OAuth/API key) y lo importa al perfil local."""
+    from glosador_cli.profiles import validate_profile_name
+    from lex_core.watchlists import install_snapshot
+
+    o = _opts(ctx)
+    pre_fmt = _pick(format, o.fmt)
+    prof, _ = _resolve_profile_or_exit(o, fmt=pre_fmt)
+    resolved_fmt = _resolve_fmt(format, o, prof)
+    resolved_fields = _pick(fields, o.fields)
+    resolved_out = _pick(out, o.out)
+
+    try:
+        safe_slug = validate_profile_name(slug)
+    except ValueError as exc:
+        emit_error("INVALID_INPUT", str(exc), ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+
+    resolved_url = source or DEFAULT_RULEPACK_URL_TPL.format(slug=safe_slug)
+    target_file = default_synced_rulepack_path(safe_slug, prof.name if prof else None)
+    raw_bytes, headers, origin_kind = _fetch_sync_bytes(
+        resolved_url, dest_path=target_file, prof=prof, fmt=resolved_fmt
+    )
+    if origin_kind == "not_modified":
+        emit(
+            {
+                "ok": True,
+                "not_modified": True,
+                "slug": safe_slug,
+                "saved": str(target_file),
+            },
+            exit_code=ExitCode.OK,
+            fmt=resolved_fmt,
+            fields=resolved_fields,
+            out=resolved_out,
+        )
+
+    assert raw_bytes is not None
+    install_snapshot(target_file, raw_bytes)
+    _store_etag_header(target_file, headers)
+    try:
+        imported_prof, cfg_path = import_user_rulepack_file(
+            target_file, overwrite=overwrite, activate=activate
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        if "SHA256_MISMATCH" in msg:
+            emit_error("SOURCE_UNVERIFIABLE", msg, ExitCode.SOURCE_UNVERIFIABLE, fmt=resolved_fmt)
+        emit_error("INVALID_PROFILE", msg, ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+    except (FileExistsError, ValidationError, OSError) as exc:
+        emit_error("INVALID_PROFILE", str(exc), ExitCode.INVALID_INPUT, fmt=resolved_fmt)
+
+    emit(
+        {
+            "ok": True,
+            "not_modified": False,
+            "profile": imported_prof.name,
+            "saved": str(target_file),
+            "profile_path": str(cfg_path),
+            "checks_enabled": list(imported_prof.checks_enabled),
         },
         exit_code=ExitCode.OK,
         fmt=resolved_fmt,
@@ -1599,7 +1905,8 @@ def cmd_auth_login(
     ctx: typer.Context,
     issuer: str = typer.Option("https://glosador.com.mx", "--issuer", help="URL base del servidor OAuth Glosador."),
     write: bool = typer.Option(False, "--write", help="Solicita scope mcp.write ademas de mcp.read."),
-    client_id: str | None = typer.Option(None, "--client-id", help="Client ID OAuth opcional (si omites usa DCR)."),
+    client_id: str | None = typer.Option(None, "--client-id", help="Client ID OAuth opcional (default glosador-cli)."),
+    dcr: bool = typer.Option(False, "--dcr", help="Usa registro dinamico RFC 7591 en lugar del cliente glosador-cli."),
     no_browser: bool = typer.Option(False, "--no-browser", help="No abrir navegador automaticamente; muestra URL."),
     timeout: float = typer.Option(180.0, "--timeout", help="Segundos maximo esperando autorizacion."),
     format: str | None = typer.Option(None, "--format", help="Formato: json-min, json o text."),
@@ -1630,6 +1937,7 @@ def cmd_auth_login(
             issuer=issuer,
             scope=scope,
             client_id=client_id,
+            use_dcr=dcr,
             open_browser=not no_browser,
             timeout=timeout,
             on_auth_url=_announce,
@@ -1727,6 +2035,118 @@ def cmd_auth_logout(
     deleted = delete_oauth_session(prof_key)
     emit(
         {"ok": True, "profile": prof_key or "default", "revoked_remote": revoked, "deleted_local": deleted},
+        exit_code=ExitCode.OK,
+        fmt=resolved_fmt,
+        fields=_pick(fields, o.fields),
+        out=_pick(out, o.out),
+    )
+
+
+@app.command(
+    "verify-cert",
+    short_help="Verifica offline un sello PQC + Merkle SHA-384.",
+    epilog=_epilog([
+        "glosador verify-cert dictamen.glosador-cert.json --roots glosador-keys.json",
+        'glosador verify-cert dictamen.glosador-cert.json --roots glosador-keys.json --rfc XAXX010101000 --salt <hex96>',
+    ]),
+)
+def cmd_verify_cert(
+    ctx: typer.Context,
+    cert_file: Path = typer.Argument(..., help="Ruta al certificado .glosador-cert.json."),
+    roots: Path | None = typer.Option(
+        None,
+        "--roots",
+        help="JSON de llaves raiz confiables (por defecto <GLOSADOR_HOME>/keys/trusted_roots.json).",
+    ),
+    rfc: str | None = typer.Option(None, "--rfc", help="RFC opcional para verificar compromiso salado SHA-384."),
+    nombre: str | None = typer.Option(None, "--nombre", help="Nombre opcional para verificar compromiso salado SHA-384."),
+    salt: str | None = typer.Option(None, "--salt", help="Salt hex de 96 caracteres del compromiso salado."),
+    format: str | None = typer.Option(None, "--format", help="Formato: json-min, json o text."),
+    fields: str | None = typer.Option(None, "--fields", help="Llaves top-level separadas por coma."),
+    out: Path | None = typer.Option(None, "--out", help="Guarda resultado de verificacion en disco."),
+) -> None:
+    """Verifica 100% offline la cadena Ed25519 + ML-DSA-65 (FIPS 204) y el Arbol de Merkle SHA-384."""
+    from lex_core.crypto_seal import (
+        SealVerificationError,
+        parse_trusted_roots_payload,
+        verify_compliance_certificate,
+    )
+
+    o = _opts(ctx)
+    pre_fmt = _pick(format, o.fmt)
+    prof, _ = _resolve_profile_or_exit(o, fmt=pre_fmt)
+    resolved_fmt = _resolve_fmt(format, o, prof)
+
+    if not cert_file.is_file():
+        emit_error(
+            "INVALID_INPUT",
+            f"No existe el archivo de certificado: {cert_file}",
+            ExitCode.INVALID_INPUT,
+            fmt=resolved_fmt,
+        )
+    try:
+        cert_payload = json.loads(cert_file.read_text(encoding="utf-8"))
+    except Exception as exc:
+        emit_error(
+            "INVALID_INPUT",
+            f"Certificado JSON invalido: {exc}",
+            ExitCode.INVALID_INPUT,
+            fmt=resolved_fmt,
+        )
+    if not isinstance(cert_payload, dict):
+        emit_error(
+            "INVALID_INPUT",
+            "El certificado debe ser un objeto JSON.",
+            ExitCode.INVALID_INPUT,
+            fmt=resolved_fmt,
+        )
+
+    roots_path = roots if roots is not None else (get_glosador_home() / "keys" / "trusted_roots.json")
+    if not roots_path.is_file():
+        emit_error(
+            "UNTRUSTED_ROOT",
+            f"No se encontro catalogo de llaves raiz confiables en {roots_path} (usa --roots <glosador-keys.json>).",
+            ExitCode.SOURCE_UNVERIFIABLE,
+            fmt=resolved_fmt,
+        )
+    try:
+        roots_raw = json.loads(roots_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        emit_error(
+            "INVALID_INPUT",
+            f"Archivo --roots con JSON invalido: {exc}",
+            ExitCode.INVALID_INPUT,
+            fmt=resolved_fmt,
+        )
+
+    eval_cert = dict(cert_payload)
+    if any(v is not None for v in (rfc, nombre, salt)):
+        if not salt:
+            emit_error(
+                "INVALID_INPUT",
+                "Para verificar apertura de compromiso por CLI debes indicar --salt (96 hex chars) junto con --rfc y/o --nombre.",
+                ExitCode.INVALID_INPUT,
+                fmt=resolved_fmt,
+            )
+        eval_cert["private_disclosure"] = {
+            "rfc": rfc or "",
+            "nombre": nombre or "",
+            "salt": salt,
+        }
+
+    try:
+        trusted_roots = parse_trusted_roots_payload(roots_raw)
+        result = verify_compliance_certificate(eval_cert, trusted_roots=trusted_roots)
+    except SealVerificationError as exc:
+        emit_error(
+            "SEAL_VERIFICATION_FAILED",
+            str(exc),
+            ExitCode.SOURCE_UNVERIFIABLE,
+            fmt=resolved_fmt,
+        )
+
+    emit(
+        result,
         exit_code=ExitCode.OK,
         fmt=resolved_fmt,
         fields=_pick(fields, o.fields),
@@ -1875,6 +2295,9 @@ def _command_schemas() -> dict[str, dict[str, Any]]:
                 "properties": {
                     "host": {"type": "string", "default": "127.0.0.1"},
                     "port": {"type": "integer", "default": 8765},
+                    "allow_private_bind": {"type": "boolean", "default": False},
+                    "webhook_token": {"type": "string"},
+                    "legal_webhook_url": {"type": "string"},
                 },
             },
             "output_schema": {"type": "object"},
@@ -1913,11 +2336,40 @@ def _command_schemas() -> dict[str, dict[str, Any]]:
             "input_schema": {
                 "type": "object",
                 "properties": {
-                    "source": {"type": "string"},
+                    "source": {"type": "string", "default": DEFAULT_WATCHLISTS_URL},
                     "dest": {"type": "string"},
                     "sha256": {"type": "string"},
                 },
-                "required": ["source"],
+            },
+            "output_schema": {"type": "object"},
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+        "sync params": {
+            "cmd": "sync params",
+            "local_only": False,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "source": {"type": "string", "default": DEFAULT_PARAMETERS_URL},
+                    "dest": {"type": "string"},
+                    "sha384": {"type": "string"},
+                },
+            },
+            "output_schema": {"type": "object"},
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+        "sync rulepack": {
+            "cmd": "sync rulepack",
+            "local_only": False,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "slug": {"type": "string"},
+                    "source": {"type": "string"},
+                    "overwrite": {"type": "boolean", "default": True},
+                    "activate": {"type": "boolean", "default": True},
+                },
+                "required": ["slug"],
             },
             "output_schema": {"type": "object"},
             "exit_codes": _EXIT_CODES_DOC,
@@ -1986,6 +2438,37 @@ def _command_schemas() -> dict[str, dict[str, Any]]:
                 },
             },
             "output_schema": {"type": "object"},
+            "exit_codes": _EXIT_CODES_DOC,
+        },
+        "verify-cert": {
+            "cmd": "verify-cert",
+            "local_only": True,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "cert_file": {"type": "string"},
+                    "roots": {"type": "string"},
+                    "rfc": {"type": "string"},
+                    "nombre": {"type": "string"},
+                    "salt": {"type": "string"},
+                },
+                "required": ["cert_file"],
+            },
+            "output_schema": {
+                "type": "object",
+                "properties": {
+                    "ok": {"type": "boolean"},
+                    "cert_id": {"type": "string"},
+                    "alg": {"type": "string"},
+                    "root_kid": {"type": "string"},
+                    "operational_kid": {"type": "string"},
+                    "body_sha384": {"type": "string"},
+                    "ed25519_valid": {"type": "boolean"},
+                    "mldsa65_fips204_valid": {"type": "boolean"},
+                    "merkle_sha384_valid": {"type": "boolean"},
+                    "private_disclosure_valid": {"type": ["boolean", "null"]},
+                },
+            },
             "exit_codes": _EXIT_CODES_DOC,
         },
         **mcp_command_schemas(_EXIT_CODES_DOC),

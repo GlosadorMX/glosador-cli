@@ -126,6 +126,46 @@ def evaluate_crm_batch(
         fund_refs = sorted(
             {f.corpus_ref or f"{f.doc}:{f.art}" for d in dictamenes for f in d.fund}
         )
+        actions: list[str] = []
+        for d in dictamenes:
+            if not d.ok:
+                for act_line in d.act:
+                    if act_line not in actions:
+                        actions.append(act_line)
+
+        glosador_links: list[dict[str, str]] = []
+        seen_links: set[str] = set()
+        for d in dictamenes:
+            if not d.ok:
+                for f in d.fund:
+                    ref_key = f.corpus_ref or f"{f.doc}:{f.art}"
+                    if ref_key in seen_links:
+                        continue
+                    seen_links.add(ref_key)
+                    raw_url = getattr(f, "url", None) or ""
+                    url = str(raw_url).strip() or f"https://glosador.com.mx/biblioteca/{f.doc}"
+                    glosador_links.append(
+                        {
+                            "ref": ref_key,
+                            "doc": f.doc,
+                            "art": f.art,
+                            "dof": f.dof,
+                            "url": url,
+                        }
+                    )
+
+        reserved_matches = [
+            {
+                "lista": str(m.get("lista") or ""),
+                "match_type": str(m.get("match_type") or ""),
+                "score": m.get("score"),
+                "estatus": str(m.get("estatus") or ""),
+                "oficio_dof": str(m.get("oficio_dof") or ""),
+                "rol": str(m.get("rol") or "titular"),
+            }
+            for m in matches
+        ]
+
         audit_seed = f"{rp.version}:{cid}:{tx_model.fecha.isoformat()}:{pub_status}:{','.join(codes)}"
         audit_id = f"aud_{hashlib.sha256(audit_seed.encode('utf-8')).hexdigest()[:12]}"
 
@@ -147,8 +187,11 @@ def evaluate_crm_batch(
             "compliance_channel": {
                 "codes": codes,
                 "listas": sorted({m["lista"] for m in matches}),
+                "matches": reserved_matches,
+                "actions": actions,
                 "forks": forks,
                 "fund_refs": fund_refs,
+                "glosador_links": glosador_links,
             },
         })
 
